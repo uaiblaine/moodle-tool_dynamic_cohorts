@@ -137,7 +137,7 @@ class competency_proficiency extends condition_base {
         $ids = self::clean_ids($data['competencyids'] ?? []);
         if (empty($ids)) {
             $errors['competencyids'] = get_string('required');
-        } else if (count($ids) > self::MAX_COMPETENCIES) {
+        } else if (self::posted_count($data['competencyids']) > self::MAX_COMPETENCIES) {
             $errors['competencyids'] = get_string('competencyids_max', 'tool_dynamic_cohorts', self::MAX_COMPETENCIES);
         } else {
             [$insql, $params] = $DB->get_in_or_equal($ids);

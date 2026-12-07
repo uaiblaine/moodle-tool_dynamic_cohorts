@@ -225,4 +225,44 @@ final class notify_rule_broken_test extends \advanced_testcase {
 
         $this->expectOutputRegex('/not found/');
     }
+
+    /**
+     * A rule name with language variants is read in each recipient's language, like the rest of the message.
+     */
+    public function test_the_rule_name_follows_each_recipient_language(): void {
+        global $CFG;
+
+        // A second language pack, so a recipient's language can differ from the site's.
+        $langfolder = $CFG->dataroot . '/lang/xx';
+        check_dir_exists($langfolder);
+        file_put_contents($langfolder . '/langconfig.php', "<?php\n\$string['thislanguage'] = 'Test language';");
+        get_string_manager()->reset_caches(true);
+        filter_set_global_state('multilang', TEXTFILTER_ON);
+        filter_set_applies_to_strings('multilang', true);
+        set_config('filterall', 1);
+        \filter_manager::reset_caches();
+
+        $generator = $this->getDataGenerator();
+        $english = $generator->create_user(['lang' => 'en']);
+        $other = $generator->create_user(['lang' => 'xx']);
+        role_assign($this->managerroleid, $english->id, $this->contexta->id);
+        role_assign($this->managerroleid, $other->id, $this->contexta->id);
+
+        $rule = $this->rule_in_a('<span lang="en" class="multilang">Nameen</span><span lang="xx" class="multilang">Namexx</span>');
+        $rule->mark_broken(rule::BROKEN_CYCLE);
+
+        $sink = $this->redirectMessages();
+        $this->queued()[0]->execute();
+        $subjects = [];
+        foreach ($sink->get_messages() as $message) {
+            $subjects[(int) $message->useridto] = $message->subject;
+        }
+        $sink->close();
+
+        // The control: the site language still reads its own variant.
+        $this->assertStringContainsString('Nameen', $subjects[(int) $english->id]);
+        $this->assertStringContainsString('Namexx', $subjects[(int) $other->id]);
+        $this->assertStringNotContainsString('Nameen', $subjects[(int) $other->id]);
+        $this->expectOutputRegex('/message\(s\) sent/');
+    }
 }
