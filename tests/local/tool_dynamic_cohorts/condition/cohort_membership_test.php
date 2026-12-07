@@ -354,6 +354,30 @@ final class cohort_membership_test extends \advanced_testcase {
     }
 
     /**
+     * One cohort repeated counts once per copy against the cap, and a stored repeat is read once.
+     */
+    public function test_repeated_cohorts_are_bounded_and_read_once(): void {
+        $this->resetAfterTest();
+        $cohort = $this->getDataGenerator()->create_cohort(['name' => 'Repeated cohort']);
+        $config = fn(int $copies) => [
+            'cohort_membership_operator' => cohort_membership::OPERATOR_IS_MEMBER_OF,
+            'cohort_membership_value' => array_fill(0, $copies, (string) $cohort->id),
+        ];
+
+        // The stored config is the posted one: the copies themselves are what the cap bounds.
+        $condition = $this->get_condition();
+        $this->assertArrayHasKey('cohort_membership_value', $condition->config_form_validate(
+            $config(cohort_membership::MAX_COHORTS + 1)
+        ));
+        $this->assertSame([], $condition->config_form_validate($config(cohort_membership::MAX_COHORTS)));
+
+        // A row stored before the cap (or written by hand) names its cohort once and binds it once.
+        $stored = $this->get_condition($config(3));
+        $this->assertSame(1, substr_count($stored->get_config_description(), 'Repeated cohort'));
+        $this->assertCount(1, array_filter($stored->get_sql()->get_params(), fn($value) => (int) $value === (int) $cohort->id));
+    }
+
+    /**
      * An operator the form does not offer is refused on save and breaks a stored condition.
      */
     public function test_unknown_operator(): void {

@@ -66,8 +66,13 @@ class rules extends system_report {
            level), and only those the viewer may manage, each decided in its own cohort's context: a
            capability prohibited in a subcategory hides that subcategory's rules from the parent's
            page. A base condition, so the rows and the count the table pages by come from one set,
-           the one index.php raises its warnings from, and every row's actions are the viewer's. */
-        $managed = array_map(fn(rule $rule): int => (int) $rule->get('id'), rules_page::rules_managed_in($context));
+           the one index.php raises its warnings from, and every row's actions are the viewer's.
+           Read only for a viewer the report will admit: core builds the report before it asks
+           can_view(), so a refused viewer gets no list and costs no read of the rules. */
+        $managed = [];
+        if ($this->can_view()) {
+            $managed = array_map(fn(rule $rule): int => (int) $rule->get('id'), rules_page::rules_managed_in($context));
+        }
         if ($managed) {
             [$insql, $inparams] = $DB->get_in_or_equal($managed, SQL_PARAMS_NAMED, database::generate_param_name('_'));
             $this->add_base_condition_sql("{$rulealias}.id {$insql}", $inparams);

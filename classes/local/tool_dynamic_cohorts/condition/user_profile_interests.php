@@ -115,11 +115,12 @@ class user_profile_interests extends condition_base {
         $errors = [];
 
         /* The save takes the config data from the JSON the client wrote: every element must be a
-           tag id ("12<img>" is not tag 12), the list is bounded, and the operator is one the form offers. */
+           tag id ("12<img>" is not tag 12), the list is bounded (every element, repeats included: the
+           posted list is what is stored), and the operator is one the form offers. */
         $ids = self::positive_ids($data['tags'] ?? null);
         if (empty($ids)) {
             $errors['tags'] = get_string('required');
-        } else if (count(array_unique($ids)) > self::MAX_TAGS) {
+        } else if (count($ids) > self::MAX_TAGS) {
             $errors['tags'] = get_string('tags_max', 'tool_dynamic_cohorts', self::MAX_TAGS);
         }
 
@@ -136,7 +137,7 @@ class user_profile_interests extends condition_base {
      * @return int[]
      */
     protected function get_configured_tags(): array {
-        return self::positive_ids($this->get_config_data()['tags'] ?? null) ?? [];
+        return array_values(array_unique(self::positive_ids($this->get_config_data()['tags'] ?? null) ?? []));
     }
 
     /**
