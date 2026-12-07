@@ -81,6 +81,10 @@ class competency_proficiency extends condition_base {
      * @param \MoodleQuickForm $mform The form.
      */
     public function config_form_add(\MoodleQuickForm $mform): void {
+        if (!get_config('core_competency', 'enabled')) {
+            $mform->addElement('static', 'competenciesdisabled', '', get_string('competenciesarenotenabled', 'core_competency'));
+        }
+
         $mform->addElement('autocomplete', 'competencyids', get_string('competencyids', 'tool_dynamic_cohorts'), [], [
             'multiple' => true,
             'ajax' => 'tool_dynamic_cohorts/competency_selector',

@@ -71,24 +71,49 @@ class rules extends external_api {
 
         /* One operation for the whole list: every rule must exist and be manageable by the caller
            in its own cohort's context before any of them is deleted, so one refused id leaves every
-           rule in place. A missing id is decided in the system context (rule_access::context_for()). */
-        $rulestodelete = [];
+           rule in place. Decided before the save lock, so a caller who may not delete never waits
+           for it, and again under it, on the rules as they are when it is held: a save that moved
+           one of them to another category's cohort may have run while this call waited. */
         foreach ($ruleids as $ruleid) {
-            $rule = rule::get_record(['id' => (int) $ruleid]) ?: null;
-            $context = rule_access::context_for($rule);
-            self::validate_context($context);
-            rule_access::require_manage($context);
-            if (empty($rule)) {
-                throw new invalid_parameter_exception('Rule does not exist. ID: ' . $ruleid);
-            }
-            $rulestodelete[] = $rule;
+            self::require_rule((int) $ruleid);
         }
 
-        foreach ($rulestodelete as $rule) {
-            rule_manager::delete_rule($rule);
+        $lock = rule_manager::get_save_lock();
+        try {
+            $rulestodelete = [];
+            foreach ($ruleids as $ruleid) {
+                $rulestodelete[] = self::require_rule((int) $ruleid)[0];
+            }
+            foreach ($rulestodelete as $rule) {
+                rule_manager::delete_rule($rule);
+            }
+        } finally {
+            $lock->release();
         }
 
         return [];
+    }
+
+    /**
+     * Load a rule the caller may manage, deciding in its cohort's context.
+     *
+     * A missing id is decided in the system context ({@see rule_access::context_for()}), so only a
+     * site-level manager learns that it does not exist.
+     *
+     * @param int $ruleid Rule ID.
+     * @return array The rule, and the context it was decided in.
+     * @throws \required_capability_exception When the caller may not manage the rule.
+     * @throws invalid_parameter_exception When the rule does not exist.
+     */
+    private static function require_rule(int $ruleid): array {
+        $rule = rule::get_record(['id' => $ruleid]) ?: null;
+        $context = rule_access::context_for($rule);
+        self::validate_context($context);
+        rule_access::require_manage($context);
+        if (empty($rule)) {
+            throw new invalid_parameter_exception('Rule does not exist. ID: ' . $ruleid);
+        }
+        return [$rule, $context];
     }
 
     /**
@@ -120,14 +145,27 @@ class rules extends external_api {
     public static function toggle_status(int $ruleid): array {
         self::validate_parameters(self::toggle_status_parameters(), ['ruleid' => $ruleid]);
 
-        $rule = rule::get_record(['id' => $ruleid]) ?: null;
-        $context = rule_access::context_for($rule);
-        self::validate_context($context);
-        rule_access::require_manage($context);
-
-        if (empty($rule)) {
-            throw new invalid_parameter_exception('Rule does not exist. ID: ' . $ruleid);
+        /* Before the save lock, so a caller who may not manage the rule never waits for it, and
+           again under it: the toggle saves the whole row, so a rule read before a save that moved it
+           would put the old cohort back. */
+        self::require_rule($ruleid);
+        $lock = rule_manager::get_save_lock();
+        try {
+            return self::toggle_locked($ruleid);
+        } finally {
+            $lock->release();
         }
+    }
+
+    /**
+     * Toggle a rule, under the save lock.
+     *
+     * @param int $ruleid Rule ID.
+     * @return array
+     * @throws invalid_parameter_exception When the rule is broken (it is disabled then) or gone.
+     */
+    private static function toggle_locked(int $ruleid): array {
+        [$rule, $context] = self::require_rule($ruleid);
 
         if ($rule->is_broken()) {
             // Disable broken rule.
