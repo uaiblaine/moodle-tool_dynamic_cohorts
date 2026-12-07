@@ -9,6 +9,99 @@ Entries below cover the fork only; upstream history lives in that repository.
 
 ## [Unreleased]
 
+$plugin->version = 2026100511: registers the broken-rule notification and its task, re-reads the
+web service declarations, and stores every condition class name without a leading backslash.
+Fixes from an external security report of 2026-12-07 (SEC-01..SEC-09), from its review of those
+fixes, and from a full re-sweep of the result.
+
+### Added
+
+- Rule managers are notified when a rule becomes broken (message provider `rulebroken`): the site
+  administrators and every holder of both capabilities in the rule's context. `rule::mark_broken()`
+  takes a reason and queues one ad-hoc task (`notify_rule_broken`) only on the change from working
+  to broken; the task re-reads the rule and sends nothing for a rule since repaired or deleted. The
+  message never carries the matching error, which stays in the log.
+
+### Security
+
+- Rules that feed each other no longer loop forever (SEC-01). Two real-time rules whose conditions
+  read each other's cohorts (X = not in Y, Y = in X) undid each other's changes on every cohort
+  event, without end on cron, since core drains its event buffer with no limit. A rule save is now
+  refused when its cohort membership conditions close a loop through other rules' cohorts
+  (`local\rule_graph`), and processing allows at most eight membership writes per rule and user in
+  one process (`local\membership_write_guard`, reset at the start of each processing task); the
+  rule that reaches the limit is marked broken and its managers notified. Every rule save now runs
+  under one site-wide core lock, so two concurrent saves can neither bind two rules to one cohort
+  (SEC-09) nor close a loop between them unseen.
+- Condition descriptions escape the ids a missing tag or cohort falls back to, and the tag and
+  cohort lists accept only positive integer ids, at most 50 (SEC-02, SEC-06).
+- The condition preview service no longer loads the stored condition named by the posted id, which
+  told whether a condition of another rule existed and whether it named that rule's cohort or
+  template (SEC-03).
+- A category-level user matches user attributes only under core's rules for showing them to that
+  user: last access and other hidden fields need `moodle/user:viewhiddendetails` in the system
+  context, department, institution, city and country follow _Show user identity_ in the category as
+  username, email and ID number already did, and the authentication method (profile field and
+  condition) needs `moodle/user:viewalldetails` in the system context (SEC-04). The rule form, the
+  condition modal and the save decide alike. The setting _Conditions available in course
+  categories_ says so.
+- A cohort field condition on a hidden category is no longer marked broken when an event fires in
+  the session of a user who cannot see that category; existence and the category's name are read
+  from the database (SEC-05).
+- The role condition's "include subcategories and courses" is a subquery instead of one bound
+  parameter per descendant context, which failed above 65,535 contexts on PostgreSQL (SEC-06).
+- The matching-users report decides who may view it before reading the rule or building its SQL,
+  and a rule whose conditions throw reads as one the viewer cannot see. Deleting rules refuses an
+  empty list and deletes a repeated id once. The rules page asks for the capability before setting
+  up the category page (SEC-07).
+- Operators, role ids (never the guest role), period values (1 to 1000) and the shape of posted form
+  data are validated; a stored value outside them makes the condition broken rather than inverting
+  it. New competency and learning plan conditions are refused while competencies are disabled, and
+  the competency search returns nothing then (SEC-08).
+- The rules report and the warnings on the rules page list only the rules the viewer may manage, so
+  a capability prohibited in a subcategory hides its rules from the parent category's page. Course
+  lists in conditions offer a hidden course only to a viewer who may see it. The web services
+  declare both capabilities they require. The privacy provider returns early on an empty user list
+  and exports only for the system context (SEC-09).
+
+- The cohort and tag caps count every posted id, repeats included: one id repeated 70,000 times
+  passed the cap of 50 and was stored, then bound 70,000 parameters into one `IN (...)` (more than
+  PostgreSQL accepts) and repeated the name as often in the description. A stored list is read
+  without its repeats. The competency, learning plan template and plan status lists count their
+  repeats the same way; their readers already dropped them.
+- The rules report reads no rule for a viewer it will refuse; core builds it before it asks
+  `can_view()`, so a refused call still listed every rule of the subtree first.
+- A rule save refuses its conditions before the loop check: a category manager naming a cohort
+  outside the category got "would close a loop" when that cohort's rule read back their own,
+  which told them so; now they get the out-of-scope refusal, as for any other cohort.
+- The broken-rule alert reads the rule's name in each recipient's language, as the rest of the
+  message: a multilang name was resolved once, in the language the task ran in.
+- With competencies disabled the learning plan condition form names no template and says why;
+  saving it was already refused.
+- A rule save that waited for the save lock decides again, on the rule and the cohort as they are
+  when it gets the lock, whether the user may make it: a manager's save that waited while an
+  administrator moved the rule to another category's cohort, or while core's cohort form moved the
+  cohort, used to go on and point the rule back, releasing the other cohort. Enabling, disabling
+  and deleting rules take the same lock and decide again under it: the toggle saved the whole rule
+  it had read before, so it could put back a cohort a save had just changed. Marking a rule broken
+  or working writes only those fields, for the same reason: processing marks rules from copies it
+  read earlier and takes no save lock.
+- A field operator of a user profile or cohort field condition must be an integer the form
+  offers, as every other condition's operator already was: one PHP reads only in part (`1abc`)
+  passed validation as the operator it starts with, and the save then failed with a `TypeError`
+  and rolled back. A stored operator the condition cannot read breaks it instead of throwing.
+- The competency condition form says when competencies are disabled, as the learning plan form
+  does.
+
+### Fixed
+
+- A category-level user can add a cohort field condition through the condition modal: it recorded
+  no scope before checking it and was always refused.
+- Cohorts managed by another plugin are no longer offered to a category-level user's cohort
+  membership condition, where they broke the rule as soon as it was saved.
+
+### Upstream
+
 Synced with upstream `MOODLE_404_STABLE` at 52885e9 (catalyst#192, catalyst#193, upstream
 `v2026112600`). Nothing in the tree changes: every upstream hunk was already here or is
 superseded on this branch.

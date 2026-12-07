@@ -152,12 +152,12 @@ final class rules_page_test extends \advanced_testcase {
             }
         }
 
-        // The system page is the site administration page, which core refuses itself.
+        // The system page is decided by the same rule, before core's admin page setup runs.
         try {
             $this->setup_page(0);
             $this->fail('The system page opened.');
-        } catch (\moodle_exception $exception) {
-            $this->assertSame('accessdenied', $exception->errorcode);
+        } catch (\required_capability_exception $exception) {
+            $this->assertSame('nopermissions', $exception->errorcode);
         }
 
         $course = $this->getDataGenerator()->create_course(['category' => $this->contexts['a']->instanceid]);
@@ -176,6 +176,66 @@ final class rules_page_test extends \advanced_testcase {
         $this->setUser($this->noassign);
         $this->expectException(\required_capability_exception::class);
         $this->setup_page($this->contexts['a']->id);
+    }
+
+    /**
+     * A refused user gets the refusal before the page is set up for the context they asked for.
+     *
+     * core_course_category::page_setup() and the settings navigation would otherwise be built for a
+     * category the user may not manage, and the admin page setup would run for the system page.
+     */
+    public function test_setup_refuses_before_the_page_is_set_up(): void {
+        global $PAGE;
+
+        $this->setUser($this->manager);
+        foreach (['b', 'a2', 'system'] as $key) {
+            $contextid = $key === 'system' ? 0 : $this->contexts[$key]->id;
+            try {
+                $this->setup_page($contextid);
+                $this->fail('The page opened in ' . $key . '.');
+            } catch (\required_capability_exception $exception) {
+                $this->assertFalse($PAGE->has_set_url(), $key);
+            }
+        }
+
+        // The control: in A the page is set up, URL and context.
+        $this->setup_page($this->contexts['a']->id);
+        $this->assertTrue($PAGE->has_set_url());
+        $this->assertEquals($this->contexts['a']->id, $PAGE->context->id);
+    }
+
+    /**
+     * The rules the page warns about and lists: those of the subtree its user may manage, each in
+     * its own cohort's context.
+     */
+    public function test_rules_managed_in(): void {
+        $this->setUser($this->manager);
+        $this->assertEquals($this->rule_ids(['a', 'a1']), $this->ids(rules_page::rules_managed_in($this->contexts['a'])));
+        $this->assertSame([], rules_page::rules_managed_in($this->contexts['a2']));
+        // Each rule in its own context: from the system level, still only A's and A1's.
+        $this->assertEquals($this->rule_ids(['a', 'a1']), $this->ids(rules_page::rules_managed_in($this->contexts['system'])));
+
+        $this->setUser($this->noassign);
+        $this->assertSame([], rules_page::rules_managed_in($this->contexts['a']));
+
+        // The control: the administrator, for whom nothing is prohibited.
+        $this->setAdminUser();
+        $this->assertEquals($this->rule_ids(['a', 'a1', 'a2']), $this->ids(rules_page::rules_managed_in($this->contexts['a'])));
+        $this->assertEquals(
+            $this->rule_ids(['a', 'a1', 'a2', 'b', 'system', 'orphan']),
+            $this->ids(rules_page::rules_managed_in($this->contexts['system']))
+        );
+    }
+
+    /**
+     * index.php raises its warnings from the rules its user may manage, as the report lists them.
+     */
+    public function test_index_warnings_read_managed_rules(): void {
+        global $CFG;
+
+        $source = file_get_contents($CFG->dirroot . '/admin/tool/dynamic_cohorts/index.php');
+        $this->assertStringContainsString('foreach (rules_page::rules_managed_in($context) as $rule)', $source);
+        $this->assertStringNotContainsString('rules_page::rules_in(', $source);
     }
 
     /**
@@ -221,6 +281,8 @@ final class rules_page_test extends \advanced_testcase {
     private function listed(\core\context $context): array {
         $result = retrieve::execute(rules::class, ['contextid' => $context->id], 'tool_dynamic_cohorts', '', 0, [], 0, 100);
         $names = array_map(fn(array $row) => strip_tags($row['columns'][0]), $result['data']['rows']);
+        // The count the table pages by comes from the same rows.
+        $this->assertSame(count($names), $result['data']['totalrowcount']);
         sort($names);
         return $names;
     }
@@ -230,7 +292,8 @@ final class rules_page_test extends \advanced_testcase {
      */
     public function test_report_rows(): void {
         $this->setUser($this->manager);
-        $this->assertSame(['Rule a', 'Rule a1', 'Rule a2'], $this->listed($this->contexts['a']));
+        // Not A2's rule: the plugin capability is prohibited there.
+        $this->assertSame(['Rule a', 'Rule a1'], $this->listed($this->contexts['a']));
         $this->assertSame(['Rule a1'], $this->listed($this->contexts['a1']));
 
         // The client picks the report's context on core's retrieve service: only the page's levels,
@@ -248,11 +311,45 @@ final class rules_page_test extends \advanced_testcase {
         }
 
         $this->setAdminUser();
+        $this->assertSame(['Rule a', 'Rule a1', 'Rule a2'], $this->listed($this->contexts['a']));
         $this->assertSame(['Rule b'], $this->listed($this->contexts['b']));
         $this->assertSame(
             ['Rule a', 'Rule a1', 'Rule a2', 'Rule b', 'Rule orphan', 'Rule system'],
             $this->listed($this->contexts['system'])
         );
+    }
+
+    /**
+     * The report reads no rule for a viewer it will refuse: core builds it before asking can_view().
+     */
+    public function test_report_reads_no_rule_before_access_is_decided(): void {
+        $refusals = 0;
+        // The statements one build runs, as the DML layer prints them. Core builds the report
+        // (initialise()) and then refuses it (validate()) in its constructor.
+        $statements = function () use (&$refusals): string {
+            global $DB;
+            ob_start();
+            $DB->set_debug(true);
+            try {
+                system_report_factory::create(rules::class, $this->contexts['system'], 'tool_dynamic_cohorts');
+            } catch (\core_reportbuilder\exception\report_access_exception $exception) {
+                $refusals++;
+            } finally {
+                $DB->set_debug(false);
+            }
+            return (string) ob_get_clean();
+        };
+        // The rules table itself, not the conditions table (tool_dynamic_cohorts_c).
+        $rulestable = '/' . preg_quote($GLOBALS['DB']->get_prefix(), '/') . 'tool_dynamic_cohorts\b/';
+
+        // The control: a build the page admits reads the rules.
+        $this->setAdminUser();
+        $this->assertMatchesRegularExpression($rulestable, $statements());
+
+        // The manager of A may not view the system page: refused, without reading a rule.
+        $this->setUser($this->manager);
+        $this->assertDoesNotMatchRegularExpression($rulestable, $statements());
+        $this->assertSame(1, $refusals);
     }
 
     /**
@@ -318,8 +415,31 @@ final class rules_page_test extends \advanced_testcase {
 
         $this->assertTrue($hasedit('a'));
         $this->assertTrue($hasedit('a1'));
-        // Listed, because it is in A's subtree, but not manageable: the capability is prohibited there.
-        $this->assertStringContainsString('Rule a2', $html);
+        // In A's subtree but not manageable, the capability being prohibited there: not listed.
+        $this->assertStringNotContainsString('Rule a2', $html);
         $this->assertFalse($hasedit('a2'));
+    }
+
+    /**
+     * No matching-users widget is rendered for a rule its viewer may not manage: its requests would fail.
+     */
+    public function test_report_widgets_only_for_managed_rules(): void {
+        global $PAGE;
+
+        $widget = function (string $html, string $key): bool {
+            $id = (int) $this->rules[$key]->get('id');
+            return (bool) preg_match('/class="tool-dynamic-cohorts-matching-users" data-ruleid="' . $id . '"/', $html);
+        };
+        $PAGE->set_url(rules_page::url($this->contexts['a']));
+
+        $this->setUser($this->manager);
+        $html = system_report_factory::create(rules::class, $this->contexts['a'], 'tool_dynamic_cohorts')->output();
+        $this->assertTrue($widget($html, 'a1'));
+        $this->assertFalse($widget($html, 'a2'));
+
+        // The control: the administrator gets A2's widget on the same page.
+        $this->setAdminUser();
+        $html = system_report_factory::create(rules::class, $this->contexts['a'], 'tool_dynamic_cohorts')->output();
+        $this->assertTrue($widget($html, 'a2'));
     }
 }

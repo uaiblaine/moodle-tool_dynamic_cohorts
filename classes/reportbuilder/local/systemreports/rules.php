@@ -60,18 +60,24 @@ class rules extends system_report {
         // Any columns required by actions should be defined here to ensure they're always available.
         $this->add_base_fields("{$rulealias}.id, {$rulealias}.enabled, {$cohortalias}.contextid AS cohortcontextid");
 
-        /* Below the system level, the rules whose cohort lives in the context or below it; never an
-           orphan. Any level, not only a category: core's retrieve service lets the client pick the
-           report's context, and can_view() refusing other levels must not be the only line. */
         $context = $this->get_context();
-        if ($context->contextlevel != CONTEXT_SYSTEM) {
-            [$idparam, $pathparam] = database::generate_param_names(2);
-            $this->add_base_condition_sql(
-                "EXISTS (SELECT 1 FROM {context} rulectx
-                          WHERE rulectx.id = {$cohortalias}.contextid
-                            AND (rulectx.id = :{$idparam} OR " . $DB->sql_like('rulectx.path', ":{$pathparam}") . "))",
-                [$idparam => $context->id, $pathparam => $DB->sql_like_escape($context->path) . '/%']
-            );
+
+        /* The rules the page lists in its context (the subtree, never an orphan below the system
+           level), and only those the viewer may manage, each decided in its own cohort's context: a
+           capability prohibited in a subcategory hides that subcategory's rules from the parent's
+           page. A base condition, so the rows and the count the table pages by come from one set,
+           the one index.php raises its warnings from, and every row's actions are the viewer's.
+           Read only for a viewer the report will admit: core builds the report before it asks
+           can_view(), so a refused viewer gets no list and costs no read of the rules. */
+        $managed = [];
+        if ($this->can_view()) {
+            $managed = array_map(fn(rule $rule): int => (int) $rule->get('id'), rules_page::rules_managed_in($context));
+        }
+        if ($managed) {
+            [$insql, $inparams] = $DB->get_in_or_equal($managed, SQL_PARAMS_NAMED, database::generate_param_name('_'));
+            $this->add_base_condition_sql("{$rulealias}.id {$insql}", $inparams);
+        } else {
+            $this->add_base_condition_sql('1 = 0');
         }
 
         $this->add_column_from_entity('rule_entity:name');
@@ -220,7 +226,7 @@ class rules extends system_report {
             false,
             new lang_string('enable')
         ))->add_callback(function (\stdClass $row): bool {
-            return empty($row->enabled) && self::can_manage_row($row);
+            return empty($row->enabled);
         }));
 
         $this->add_action((new action(
@@ -230,7 +236,7 @@ class rules extends system_report {
             false,
             new lang_string('disable')
         ))->add_callback(function (\stdClass $row): bool {
-            return !empty($row->enabled) && self::can_manage_row($row);
+            return !empty($row->enabled);
         }));
 
         $this->add_action((new action(
@@ -239,7 +245,7 @@ class rules extends system_report {
             ['class' => 'tool-dynamic-cohorts-rule-edit', 'data-ruleid' => ':id'],
             false,
             new lang_string('edit')
-        ))->add_callback(fn(\stdClass $row): bool => self::can_manage_row($row)));
+        )));
 
         $this->add_action((new action(
             rules_page::url($this->get_context()),
@@ -247,24 +253,7 @@ class rules extends system_report {
             ['class' => 'tool-dynamic-cohorts-rule-delete', 'data-ruleid' => ':id', 'data-action' => 'delete'],
             false,
             new lang_string('delete')
-        ))->add_callback(fn(\stdClass $row): bool => self::can_manage_row($row)));
-    }
-
-    /**
-     * Whether the current user may manage the rule of a row, in its own cohort's context.
-     *
-     * The page's context is not enough: a capability prohibited in a subcategory keeps that
-     * subcategory's rules listed on the parent's page, but without actions.
-     *
-     * @param \stdClass $row Report row with the base field cohortcontextid.
-     * @return bool
-     */
-    private static function can_manage_row(\stdClass $row): bool {
-        $context = $row->cohortcontextid
-            ? \core\context::instance_by_id((int) $row->cohortcontextid, IGNORE_MISSING)
-            : false;
-
-        return rule_access::can_manage($context ?: \core\context\system::instance());
+        )));
     }
 
     /**

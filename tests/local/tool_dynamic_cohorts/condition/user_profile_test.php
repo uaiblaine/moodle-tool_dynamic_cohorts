@@ -254,4 +254,73 @@ final class user_profile_test extends \advanced_testcase {
         ]);
         $this->assertTrue($condition->is_broken());
     }
+
+    /**
+     * In a category, standard fields follow core's rules for showing them to the condition's writer.
+     */
+    public function test_scoped_fields_follow_core_rules(): void {
+        global $CFG;
+
+        $this->resetAfterTest();
+        $generator = $this->getDataGenerator();
+        $category = \core\context\coursecat::instance($generator->create_category()->id);
+        $manager = $generator->create_user();
+        $roleid = $generator->create_role();
+        assign_capability('tool/dynamic_cohorts:manage', CAP_ALLOW, $roleid, $category->id);
+        role_assign($roleid, $manager->id, $category->id);
+        $this->setUser($manager);
+
+        $field = fn(string $name) => ['profilefield' => $name, "{$name}_operator" => condition_base::TEXT_CONTAINS,
+            "{$name}_value" => 'x'];
+        $scoped = function (array $config) use ($category): array {
+            $condition = $this->get_condition($config);
+            $condition->set_scope($category);
+            return $condition->validate_scope();
+        };
+
+        // The control: a field that is never an identity field.
+        $this->assertSame([], $scoped($field('firstname')));
+
+        // The fields core can make identity fields are matched only where they are identity fields for the writer.
+        $identity = ['department', 'institution', 'city', 'country'];
+        $CFG->showuseridentity = 'email';
+        foreach ($identity as $name) {
+            $this->assertArrayHasKey('fieldgroup', $scoped($field($name)), $name);
+        }
+        $CFG->showuseridentity = implode(',', $identity);
+        assign_capability('moodle/site:viewuseridentity', CAP_ALLOW, $roleid, $category->id);
+        foreach ($identity as $name) {
+            $this->assertSame([], $scoped($field($name)), $name);
+        }
+
+        // The authentication method: only with viewalldetails for the whole site.
+        $auth = ['profilefield' => 'auth', 'auth_operator' => condition_base::TEXT_IS_EQUAL_TO, 'auth_value' => 'manual'];
+        assign_capability('moodle/user:viewalldetails', CAP_ALLOW, $roleid, $category->id);
+        $this->assertArrayHasKey('fieldgroup', $scoped($auth));
+        $sysrole = $generator->create_role();
+        assign_capability('moodle/user:viewalldetails', CAP_ALLOW, $sysrole, SYSCONTEXTID);
+        role_assign($sysrole, $manager->id, SYSCONTEXTID);
+        $this->assertSame([], $scoped($auth));
+    }
+
+    /**
+     * The operator is an integer the form offers: a string PHP reads only in part is refused when
+     * posted, and breaks the condition when stored, instead of throwing wherever it is read.
+     */
+    public function test_operator_must_be_an_offered_integer(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $config = fn($operator) => ['profilefield' => 'username', 'username_operator' => $operator, 'username_value' => 'x'];
+
+        // The control: the operator as the form posts it, a numeric string.
+        $offered = (string) condition_base::TEXT_CONTAINS;
+        $this->assertSame([], $this->get_condition()->config_form_validate($config($offered)));
+        $this->assertFalse($this->get_condition($config($offered))->is_broken());
+        $this->get_condition($config($offered))->get_config_description();
+
+        foreach ([$offered . 'abc', $offered . '.0', ' ' . $offered, '0' . $offered, 99] as $operator) {
+            $this->assertArrayHasKey('fieldgroup', $this->get_condition()->config_form_validate($config($operator)), $operator);
+            $this->assertTrue($this->get_condition($config($operator))->is_broken(), $operator);
+        }
+    }
 }

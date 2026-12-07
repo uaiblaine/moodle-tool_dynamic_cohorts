@@ -90,6 +90,11 @@ class learning_plan extends condition_base {
     protected function get_template_options(): array {
         global $DB;
 
+        // Disabled competencies make the form refuse the save (config_form_validate()): name none.
+        if (!get_config('core_competency', 'enabled')) {
+            return [];
+        }
+
         $where = '';
         $params = [];
         if ($this->scope !== null) {
@@ -114,6 +119,10 @@ class learning_plan extends condition_base {
      * @param \MoodleQuickForm $mform The form.
      */
     public function config_form_add(\MoodleQuickForm $mform): void {
+        if (!get_config('core_competency', 'enabled')) {
+            $mform->addElement('static', 'competenciesdisabled', '', get_string('competenciesarenotenabled', 'core_competency'));
+        }
+
         $mform->addElement('select', 'operator', get_string('learningplanoperator', 'tool_dynamic_cohorts'), [
             self::OPERATOR_HAS => get_string('learningplanoperator_has', 'tool_dynamic_cohorts'),
             self::OPERATOR_HAS_NOT => get_string('learningplanoperator_hasnot', 'tool_dynamic_cohorts'),
@@ -153,12 +162,19 @@ class learning_plan extends condition_base {
     public function config_form_validate(array $data): array {
         global $DB;
 
+        /* A new or changed condition needs the subsystem: with competencies disabled core offers
+           none of its pages, and the condition is not offered either (check_broken()). A condition
+           already stored keeps evaluating; only writing one is refused. */
+        if (!get_config('core_competency', 'enabled')) {
+            return ['templateids' => get_string('competenciesarenotenabled', 'core_competency')];
+        }
+
         $errors = [];
 
         $ids = self::clean_ids($data['templateids'] ?? []);
         if (empty($ids)) {
             $errors['templateids'] = get_string('required');
-        } else if (count($ids) > self::MAX_TEMPLATES) {
+        } else if (self::posted_count($data['templateids']) > self::MAX_TEMPLATES) {
             $errors['templateids'] = get_string('learningplantemplates_max', 'tool_dynamic_cohorts', self::MAX_TEMPLATES);
         } else {
             [$insql, $params] = $DB->get_in_or_equal($ids);
@@ -170,7 +186,11 @@ class learning_plan extends condition_base {
         if (!in_array((int) ($data['operator'] ?? 0), [self::OPERATOR_HAS, self::OPERATOR_HAS_NOT], true)) {
             $errors['operator'] = get_string('required');
         }
-        if (array_diff(self::clean_ids($data['statuses'] ?? [], true), array_keys(self::get_statuses()))) {
+        // Known statuses only, and no longer a list than there are statuses (the post is stored).
+        $statuses = $data['statuses'] ?? [];
+        $statusesok = self::posted_count($statuses) <= count(self::get_statuses())
+            && !array_diff(self::clean_ids($statuses, true), array_keys(self::get_statuses()));
+        if (!$statusesok) {
             $errors['statuses'] = get_string('required');
         }
 

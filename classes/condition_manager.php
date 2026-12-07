@@ -113,6 +113,31 @@ class condition_manager {
     }
 
     /**
+     * The condition form a client serialised, decoded into its fields.
+     *
+     * amd/src/condition_form.js posts the form's serialize() string, JSON-encoded, to the condition
+     * form fragment and to {@see external\condition_form::submit()}; both doors read it here.
+     *
+     * @param string $json The JSON-encoded query string; empty for no data.
+     * @return array The form's fields.
+     * @throws moodle_exception When it does not decode to a string.
+     */
+    public static function decode_form_data(string $json): array {
+        $fields = [];
+        if ($json === '') {
+            return $fields;
+        }
+
+        $serialised = json_decode($json);
+        if (!is_string($serialised)) {
+            throw new moodle_exception('invaliddata');
+        }
+        parse_str($serialised, $fields);
+
+        return $fields;
+    }
+
+    /**
      * Class names of the conditions a category-level user may use.
      *
      * Those that scope their referents (condition_base::supports_category_scope()) and that the
@@ -132,6 +157,32 @@ class condition_manager {
             }
         }
         return $result;
+    }
+
+    /**
+     * Refuse the conditions a rule save submits, before the save writes or checks anything else.
+     *
+     * The checks {@see process_form()} makes inside the save's transaction, made first and
+     * without writing, so a condition the user may not write is refused as such: no later check
+     * (the loop check of {@see rule_manager::process_form()}) answers about a cohort or any
+     * other referent outside the user's scope. process_form() makes them again on what it writes.
+     *
+     * @param \stdClass $formdata Data received from rule_form.
+     * @param rule|null $rule The stored rule being edited, or null for a new one.
+     * @throws moodle_exception When a submitted or kept condition is refused; nothing is written.
+     */
+    public static function validate_form(\stdClass $formdata, ?rule $rule): void {
+        // The scope of the cohort the rule will fill, as process_form() reads it from the saved rule.
+        $scope = rule_access::condition_scope(rule_access::context_for_cohort((int) ($formdata->cohortid ?? 0)));
+        $stored = $rule !== null ? $rule->get_condition_records() : [];
+
+        if (!empty($formdata->isconditionschanged)) {
+            self::process_condition_json((string) ($formdata->conditionjson ?? ''), $stored, $scope);
+        } else if ($scope !== null) {
+            foreach ($stored as $condition) {
+                self::check_condition_scope($condition, $scope);
+            }
+        }
     }
 
     /**
@@ -292,6 +343,9 @@ class condition_manager {
         if (!array_key_exists($classname, self::get_all_conditions(false))) {
             throw new moodle_exception('Invalid rule data. Unknown condition: ' . $classname);
         }
+        /* Stored as validated, the way get_class() names it: the real-time finder
+           ({@see rule_manager::get_rules_with_condition()}) compares the column with get_class(). */
+        $condition->set('classname', $classname);
 
         $instance = condition_base::get_instance(0, $condition->to_record());
 

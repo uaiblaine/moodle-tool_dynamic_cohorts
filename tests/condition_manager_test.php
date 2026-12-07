@@ -534,4 +534,38 @@ final class condition_manager_test extends \advanced_testcase {
         $this->assertArrayNotHasKey($usertodeleted->id, $DB->get_records_sql($sqland, $sqldataand->get_params()));
         $this->assertArrayNotHasKey($usertodeleted->id, $DB->get_records_sql($sqlor, $sqldataor->get_params()));
     }
+
+    /**
+     * A class name posted with a leading backslash is stored as get_class() names it.
+     *
+     * The real-time finder ({@see rule_manager::get_rules_with_condition()}) looks a class up by
+     * get_class(), which never carries the backslash; a stored one made the rule invisible to it.
+     */
+    public function test_process_form_stores_classname_without_leading_backslash(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $save = function (string $classname): rule {
+            $rule = new rule(0, (object) ['name' => 'Realtime', 'enabled' => 1, 'realtime' => 1,
+                'cohortid' => $this->getDataGenerator()->create_cohort()->id]);
+            $rule->save();
+            condition_manager::process_form($rule, $this->changed_conditions_formdata($rule, [
+                ['id' => 0, 'classname' => $classname, 'sortorder' => 0,
+                    'configdata' => json_encode(['operator' => user_last_login::OPERATOR_EVER])],
+            ]));
+            return $rule;
+        };
+
+        // Built with chr(92): a file tool may decode an escaped backslash on the way in.
+        $leading = $save(chr(92) . self::LAST_LOGIN);
+        $bare = $save(self::LAST_LOGIN);
+
+        $stored = array_values($leading->get_condition_records());
+        $this->assertSame(self::LAST_LOGIN, $stored[0]->get('classname'));
+
+        $found = array_map('intval', array_keys(rule_manager::get_rules_with_condition(user_last_login::get_instance())));
+        $this->assertContains((int) $leading->get('id'), $found);
+        // The control: the rule saved with the bare name is found the same way.
+        $this->assertContains((int) $bare->get('id'), $found);
+    }
 }

@@ -599,4 +599,74 @@ final class cohort_field_test extends \advanced_testcase {
             '\core\event\cohort_member_removed',
         ], $this->get_condition()->get_events());
     }
+
+    /**
+     * A cohort operator the form does not offer is refused on save and breaks a stored condition.
+     */
+    public function test_unknown_cohort_operator(): void {
+        $this->resetAfterTest();
+        $config = fn($operator) => ['cohort_field_operator' => $operator, 'cohort_field_field' => 'name',
+            'name_operator' => condition_base::TEXT_CONTAINS, 'name_value' => 'x'];
+
+        $condition = $this->get_condition();
+        $this->assertArrayHasKey('cohort_field_operator', $condition->config_form_validate($config(3)));
+        $this->assertSame([], $condition->config_form_validate($config(cohort_field::OPERATOR_IS_NOT_MEMBER_OF)));
+        $this->assertTrue($this->get_condition($config(3))->is_broken());
+        $this->assertFalse($this->get_condition($config(cohort_field::OPERATOR_IS_NOT_MEMBER_OF))->is_broken());
+    }
+
+    /**
+     * A category the current user cannot see does not break the condition; its name is read from the tables.
+     *
+     * On the real-time path the current user is whoever fired the event.
+     */
+    public function test_hidden_category_and_a_user_who_cannot_see_it(): void {
+        $this->resetAfterTest();
+        $generator = $this->getDataGenerator();
+        $parent = $generator->create_category(['name' => 'Parent & <b>co</b>']);
+        $hidden = $generator->create_category(['name' => 'Hidden', 'parent' => $parent->id, 'visible' => 0]);
+        $config = fn(int $contextid) => ['cohort_field_operator' => cohort_field::OPERATOR_IS_MEMBER_OF,
+            'cohort_field_field' => 'contextid', 'contextid_operator' => condition_base::TEXT_IS_EQUAL_TO,
+            'contextid_value' => $contextid];
+        $hiddenconfig = $config((int) \context_coursecat::instance($hidden->id)->id);
+
+        $this->setUser($generator->create_user());
+        // The premise: core does not list the category to this user.
+        $this->assertArrayNotHasKey($hidden->id, \core_course_category::make_categories_list());
+
+        $condition = $this->get_condition($hiddenconfig);
+        $this->assertFalse($condition->is_broken());
+        $description = $condition->get_config_description();
+        $this->assertStringContainsString('Parent &amp; co / Hidden', $description);
+        $this->assertStringNotContainsString('<b>', $description);
+
+        // The controls: a context that is gone, and one that is not a category's, are broken.
+        $this->assertTrue($this->get_condition($config(999999))->is_broken());
+        $course = $generator->create_course(['category' => $parent->id]);
+        $this->assertTrue($this->get_condition($config((int) \context_course::instance($course->id)->id))->is_broken());
+        $this->assertFalse($this->get_condition($config((int) \context_system::instance()->id))->is_broken());
+
+        // Writing it: only a context the form offered this writer.
+        $this->assertArrayHasKey('fieldgroup', $condition->config_form_validate($hiddenconfig));
+        $this->setAdminUser();
+        $this->assertSame([], $condition->config_form_validate($hiddenconfig));
+    }
+
+    /**
+     * A stored field operator PHP reads only in part breaks the condition instead of throwing.
+     */
+    public function test_field_operator_must_be_an_offered_integer(): void {
+        $this->resetAfterTest();
+        $config = fn($operator) => ['cohort_field_operator' => cohort_field::OPERATOR_IS_MEMBER_OF,
+            'cohort_field_field' => 'name', 'name_operator' => $operator, 'name_value' => 'x'];
+
+        // The control: the operator as the form posts it.
+        $offered = (string) condition_base::TEXT_CONTAINS;
+        $this->assertSame([], $this->get_condition()->config_form_validate($config($offered)));
+        $this->assertFalse($this->get_condition($config($offered))->is_broken());
+
+        $this->assertArrayHasKey('fieldgroup', $this->get_condition()->config_form_validate($config($offered . 'abc')));
+        $this->assertTrue($this->get_condition($config($offered . 'abc'))->is_broken());
+        $this->assertTrue($this->get_condition($config(99))->is_broken());
+    }
 }

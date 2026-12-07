@@ -44,6 +44,11 @@ class cohort_membership extends condition_base {
     public const OPERATOR_IS_NOT_MEMBER_OF = 2;
 
     /**
+     * Cohorts one condition may name: bounds the IN list and the description.
+     */
+    public const MAX_COHORTS = 50;
+
+    /**
      * Cached locally list of all cohorts.
      * @var null|array
      */
@@ -130,15 +135,22 @@ class cohort_membership extends condition_base {
         global $DB;
 
         /* Only the configured cohorts, in one query that reads no capability: this also runs while
-           the rule is processed, on every event the rule listens to. */
-        $ids = array_unique(array_map('intval', $this->get_configured_cohorts()));
+           the rule is processed, on every event the rule listens to. A value that is not a list of
+           ids is refused, never truncated to one ("12<img>" is not cohort 12). */
+        $ids = self::positive_ids($this->get_config_data()[$this->get_cohort_field()] ?? []);
+        if ($ids === null) {
+            return [$this->get_cohort_field() => get_string('outofscope', 'tool_dynamic_cohorts')];
+        }
+        $ids = array_unique($ids);
         if (empty($ids)) {
             return [];
         }
         [$insql, $inparams] = $DB->get_in_or_equal($ids, SQL_PARAMS_NAMED, condition_sql::generate_param_alias());
         [$scopesql, $scopeparams] = self::scoped_cohorts_sql('c', $this->scope);
-        $sql = "SELECT COUNT(1) FROM {cohort} c WHERE c.id {$insql} AND {$scopesql}";
-        if ($DB->count_records_sql($sql, $inparams + $scopeparams) == count($ids)) {
+        // The cohorts the form offers in the scope ({@see condition_base::get_scoped_cohorts()}).
+        [$ownersql, $ownerparams] = self::nameable_cohorts_sql('c');
+        $sql = "SELECT COUNT(1) FROM {cohort} c WHERE c.id {$insql} AND {$scopesql} AND {$ownersql}";
+        if ($DB->count_records_sql($sql, $inparams + $scopeparams + $ownerparams) == count($ids)) {
             return [];
         }
         return [$this->get_cohort_field() => get_string('outofscope', 'tool_dynamic_cohorts')];
@@ -177,11 +189,31 @@ class cohort_membership extends condition_base {
     public function config_form_validate(array $data): array {
         $errors = [];
 
-        if (empty($data[$this->get_cohort_field()])) {
+        /* The save takes the config data from the JSON the client wrote: every element must be a
+           cohort id, and the list is bounded like the competency condition's. The bound counts
+           every element, repeats included: the posted list is what is stored. */
+        $ids = self::positive_ids($data[$this->get_cohort_field()] ?? null);
+        if (empty($ids)) {
             $errors[$this->get_cohort_field()] = get_string('pleaseselectcohort', 'tool_dynamic_cohorts');
+        } else if (count($ids) > self::MAX_COHORTS) {
+            $errors[$this->get_cohort_field()] = get_string('cohorts_max', 'tool_dynamic_cohorts', self::MAX_COHORTS);
+        }
+
+        if (!$this->is_known_operator($data[$this->get_operator_field()] ?? self::OPERATOR_IS_MEMBER_OF)) {
+            $errors[$this->get_operator_field()] = get_string('required');
         }
 
         return $errors;
+    }
+
+    /**
+     * Whether an operator is one the form offers.
+     *
+     * @param mixed $operator A stored or posted operator.
+     * @return bool
+     */
+    protected function is_known_operator($operator): bool {
+        return self::is_offered_int($operator, $this->get_operators());
     }
 
     /**
@@ -203,12 +235,12 @@ class cohort_membership extends condition_base {
     }
 
     /**
-     * Gets a list of configured cohort IDs.
+     * Gets a list of configured cohort IDs; none when the stored value is not a list of ids (is_broken()).
      *
-     * @return array
+     * @return int[]
      */
     protected function get_configured_cohorts(): array {
-        return $this->get_config_data()[$this->get_cohort_field()] ?? [];
+        return array_values(array_unique(self::positive_ids($this->get_config_data()[$this->get_cohort_field()] ?? []) ?? []));
     }
 
     /**
@@ -226,10 +258,11 @@ class cohort_membership extends condition_base {
      * @return string
      */
     public function get_config_description(): string {
-        $operator = $this->get_operators()[$this->get_operator_value()];
+        $operator = $this->get_operators()[self::int_value($this->get_operator_value())] ?? '';
 
+        // Names carry the escaped spelling already; a missing cohort's id is escaped for {{{description}}} too.
         $cohorts = array_map(function ($cohortid) {
-            return $this->get_all_cohorts()[$cohortid] ?? $cohortid;
+            return $this->get_all_cohorts()[$cohortid] ?? s((string) $cohortid);
         }, $this->get_configured_cohorts());
 
         $cohorts = implode(' ' . get_string('or', 'tool_dynamic_cohorts') . ' ', $cohorts);
@@ -330,6 +363,14 @@ class cohort_membership extends condition_base {
     public function is_broken(): bool {
         if ($this->is_outside_recorded_scope()) {
             return true;
+        }
+
+        if ($this->get_config_data()) {
+            // Not a list of cohort ids, or an operator the form does not offer: get_sql() cannot read it.
+            $ids = self::positive_ids($this->get_config_data()[$this->get_cohort_field()] ?? null);
+            if (empty($ids) || !$this->is_known_operator($this->get_operator_value())) {
+                return true;
+            }
         }
 
         // Check if configured cohort is still exist.

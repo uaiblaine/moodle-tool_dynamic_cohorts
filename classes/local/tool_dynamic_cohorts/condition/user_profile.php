@@ -151,28 +151,16 @@ class user_profile extends condition_base {
      * Whether a standard field may be matched in the scope.
      *
      * Matching is a way of reading the value, so a category-level user matches only on what core
-     * would show them. Username, email and idnumber identify a person: only where they are identity
-     * fields in the category ($CFG->showuseridentity and moodle/site:viewuseridentity there). A field
-     * the site hides ($CFG->hiddenuserfields): only with moodle/user:viewhiddendetails over every
-     * user, that is, in the system context.
+     * would show them: {@see condition_base::user_field_in_scope()}. That covers the identity fields
+     * (username, email, idnumber, department, institution, city, country), the fields the site
+     * hides, and the authentication method. Not checked again while the rule is processed: it
+     * depends on the capabilities of the user who wrote the condition.
      *
      * @param string $field Standard field name.
      * @return bool
      */
     protected function standard_field_in_scope(string $field): bool {
-        global $CFG;
-
-        if ($this->scope === null) {
-            return true;
-        }
-        $hidden = in_array($field, explode(',', (string) ($CFG->hiddenuserfields ?? '')), true);
-        if ($hidden && !has_capability('moodle/user:viewhiddendetails', \core\context\system::instance())) {
-            return false;
-        }
-        if (!in_array($field, ['username', 'email', 'idnumber'], true)) {
-            return true;
-        }
-        return in_array($field, \core_user\fields::get_identity_fields($this->scope, false), true);
+        return $this->user_field_in_scope($field);
     }
 
     /**
@@ -307,7 +295,11 @@ class user_profile extends condition_base {
                 return true;
             }
 
-            return !array_key_exists($configuredfield, $this->get_fields_info());
+            if (!array_key_exists($configuredfield, $this->get_fields_info())) {
+                return true;
+            }
+
+            return !$this->is_known_operator();
         }
 
         return false;

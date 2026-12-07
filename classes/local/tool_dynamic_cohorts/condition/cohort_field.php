@@ -31,7 +31,10 @@ use tool_dynamic_cohorts\condition_sql;
  * @license     https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class cohort_field extends condition_base {
-    use fields_trait;
+    use fields_trait {
+        config_form_validate as protected validate_field_config;
+        get_field_value_text as protected field_value_text;
+    }
 
     /**
      * Supported fields from 'cohort' table.
@@ -92,9 +95,14 @@ class cohort_field extends condition_base {
     /**
      * Returns a list of all fields with extra data (shortname, name, datatype, param1 and type).
      *
+     * The context field's options are the categories the current user may see
+     * ({@see self::get_category_options()}) only for the form; elsewhere (descriptions, is_broken(),
+     * get_sql(), which also run in cron and observers) they are read from the tables.
+     *
+     * @param bool $forform Whether the options are for the condition form.
      * @return \stdClass[]
      */
-    protected function get_fields_info(): array {
+    protected function get_fields_info(bool $forform = false): array {
         $fields = [];
 
         // Standard fields.
@@ -104,7 +112,7 @@ class cohort_field extends condition_base {
 
             switch ($field) {
                 case 'contextid':
-                    $options = $this->get_category_options();
+                    $options = $forform ? $this->get_category_options() : $this->get_configured_context_option();
                     $fields[$field]->name = get_string('context', 'role');
                     $fields[$field]->datatype = self::FIELD_DATA_TYPE_MENU;
                     $fields[$field]->paramtype = PARAM_INT;
@@ -173,7 +181,65 @@ class cohort_field extends condition_base {
     }
 
     /**
+     * The configured context as an option, read from the tables, or none when it is gone.
+     *
+     * @return array The label keyed by context id, or empty.
+     */
+    protected function get_configured_context_option(): array {
+        $configdata = $this->get_config_data();
+        if (($configdata[self::get_form_field()] ?? '') !== 'contextid') {
+            return [];
+        }
+        $contextid = self::int_value($configdata['contextid_value'] ?? null);
+        $label = $contextid === null ? null : self::category_context_label($contextid);
+        return $label === null ? [] : [$contextid => $label];
+    }
+
+    /**
+     * The name of the system context or of a course category's context, from the tables, escaped.
+     *
+     * Not through core_course_category, whose listing follows the current user's capabilities: a
+     * category hidden from whoever happens to process the rule (an observer runs as the user who
+     * fired the event) would make the condition broken for good. The label has the form of
+     * make_categories_list()'s, the parents' names joined with " / ", each through format_string().
+     *
+     * @param int $contextid A context id.
+     * @return string|null Null when the id names neither the system context nor an existing category.
+     */
+    protected static function category_context_label(int $contextid): ?string {
+        global $DB;
+
+        $system = context_system::instance();
+        if ($contextid === (int) $system->id) {
+            return $system->get_context_name();
+        }
+
+        $sql = "SELECT cc.id, cc.path
+                  FROM {context} ctx
+                  JOIN {course_categories} cc ON cc.id = ctx.instanceid
+                 WHERE ctx.id = :contextid AND ctx.contextlevel = :level";
+        $category = $DB->get_record_sql($sql, ['contextid' => $contextid, 'level' => CONTEXT_COURSECAT]);
+        if (!$category) {
+            return null;
+        }
+
+        $ids = array_map('intval', array_filter(explode('/', (string) $category->path)));
+        $names = $DB->get_records_list('course_categories', 'id', $ids, '', 'id, name');
+        $parts = [];
+        foreach ($ids as $id) {
+            if (isset($names[$id])) {
+                $context = context_coursecat::instance($id, IGNORE_MISSING) ?: $system;
+                $parts[] = format_string($names[$id]->name, true, ['context' => $context]);
+            }
+        }
+        return implode(' / ', $parts);
+    }
+
+    /**
      * Get a list of category options for the form.
+     *
+     * The categories the current user may see, as core lists them: for the form only, where the
+     * writer picks among them ({@see self::config_form_validate()} holds a save to the same list).
      *
      * @return array
      */
@@ -205,7 +271,7 @@ class cohort_field extends condition_base {
 
         $options = [0 => get_string('select')];
 
-        $fields = $this->get_fields_info();
+        $fields = $this->get_fields_info(true);
         foreach ($fields as $shortname => $field) {
             $options[$shortname] = $field->name;
         }
@@ -279,6 +345,50 @@ class cohort_field extends condition_base {
         }
 
         return $data;
+    }
+
+    /**
+     * Validate config form elements: the field's, then the cohort operator and the context.
+     *
+     * @param array $data Data to validate.
+     * @return array
+     */
+    public function config_form_validate(array $data): array {
+        $errors = $this->validate_field_config($data);
+        if (!empty($errors)) {
+            return $errors;
+        }
+
+        // The save takes the config data from the JSON the client wrote: an operator the form offers.
+        $operator = $data[self::get_cohort_operator_field()] ?? self::OPERATOR_IS_MEMBER_OF;
+        if (!self::is_offered_int($operator, $this->get_cohort_operators())) {
+            return [self::get_cohort_operator_field() => get_string('required')];
+        }
+
+        // A context the form offered this writer: the categories core lists to them, and the system.
+        if ($data[self::get_form_field()] === 'contextid') {
+            $contextid = self::int_value($data['contextid_value'] ?? null);
+            if ($contextid === null || !array_key_exists($contextid, $this->get_category_options())) {
+                return ['fieldgroup' => get_string('invalidfieldvalue', 'tool_dynamic_cohorts')];
+            }
+        }
+
+        return [];
+    }
+
+    /**
+     * Return a field value as a human-readable text: the context's name read from the tables.
+     *
+     * @return string|null
+     */
+    protected function get_field_value_text(): ?string {
+        if ($this->get_field_name() === 'contextid') {
+            $label = self::category_context_label((int) self::int_value($this->get_field_value()));
+            if ($label !== null) {
+                return $label;
+            }
+        }
+        return $this->field_value_text();
     }
 
     /**
@@ -509,8 +619,22 @@ class cohort_field extends condition_base {
                 return true;
             }
 
-            // Configured category is gone.
-            if ($configuredfield == 'contextid' && !array_key_exists($fieldvalue, $this->get_category_options())) {
+            // An operator the SQL does not read for the field: get_sql() would build no WHERE.
+            if (!$this->is_known_operator()) {
+                return true;
+            }
+
+            /* Configured category is gone: read from the tables, not from the categories the current
+               user may see, which on an observer is whoever fired the event. */
+            if ($configuredfield == 'contextid') {
+                $contextid = self::int_value($fieldvalue);
+                if ($contextid === null || self::category_context_label($contextid) === null) {
+                    return true;
+                }
+            }
+
+            // A cohort operator the form does not offer: get_sql() would read it as "not a member".
+            if (!self::is_offered_int($this->get_cohort_operator_value(), $this->get_cohort_operators())) {
                 return true;
             }
 

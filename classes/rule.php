@@ -34,6 +34,36 @@ class rule extends persistent {
     const TABLE = 'tool_dynamic_cohorts';
 
     /**
+     * Broken because it rewrote a user's membership too often in one process: a loop with another rule.
+     */
+    public const BROKEN_CYCLE = 'cycle';
+
+    /**
+     * Broken because a condition is broken or cannot be built.
+     */
+    public const BROKEN_CONDITION = 'brokencondition';
+
+    /**
+     * Broken because the cohort it fills is gone.
+     */
+    public const BROKEN_MISSING_COHORT = 'missingcohort';
+
+    /**
+     * Broken because matching its users failed (the error is in the matching_failed event).
+     */
+    public const BROKEN_MATCHING_FAILED = 'matchingfailed';
+
+    /**
+     * Every reason a rule is marked broken for; the alert has a message for each.
+     */
+    public const BROKEN_REASONS = [
+        self::BROKEN_CYCLE,
+        self::BROKEN_CONDITION,
+        self::BROKEN_MISSING_COHORT,
+        self::BROKEN_MATCHING_FAILED,
+    ];
+
+    /**
      * Return the definition of the properties of this model.
      *
      * @return array
@@ -159,20 +189,74 @@ class rule extends persistent {
     }
 
     /**
-     * Mark rule as broken.
+     * Mark rule as broken, and disable it.
+     *
+     * Only the change from working to broken queues the alert to the rule's managers
+     * ({@see task\notify_rule_broken}), and only once: the flag is read from the database, not
+     * from this object, which may be a cached copy loaded before another process broke the rule.
+     * The alert is a queued task, never a send here: this runs on the '*' observer's path. Inside
+     * a caller's transaction the task is queued with it and goes if it rolls back.
+     *
+     * @param string $reason One of self::BROKEN_REASONS.
+     * @return bool Whether this call changed the rule from working to broken.
+     * @throws \coding_exception When the reason is not one of self::BROKEN_REASONS; nothing is written then.
      */
-    public function mark_broken(): void {
-        $this->set('broken', 1);
-        $this->set('enabled', 0);
-        $this->save();
+    public function mark_broken(string $reason): bool {
+        global $DB;
+
+        if (!in_array($reason, self::BROKEN_REASONS, true)) {
+            throw new \coding_exception('Unknown reason for a broken rule: ' . $reason);
+        }
+
+        $ruleid = (int) $this->get('id');
+        $stored = $ruleid ? $DB->get_field(self::TABLE, 'broken', ['id' => $ruleid]) : false;
+
+        $this->write_flags(['broken' => 1, 'enabled' => 0]);
+
+        // A row that was not there (false) has no managers to tell; one broken already was told.
+        if ($stored === false || (int) $stored !== 0) {
+            return false;
+        }
+
+        $task = new task\notify_rule_broken();
+        $task->set_custom_data(['ruleid' => $ruleid, 'reason' => $reason]);
+        $task->set_component('tool_dynamic_cohorts');
+        \core\task\manager::queue_adhoc_task($task, true);
+
+        return true;
     }
 
     /**
      * Mark rule as unbroken,
      */
     public function mark_unbroken(): void {
-        $this->set('broken', 0);
-        $this->save();
+        $this->write_flags(['broken' => 0]);
+    }
+
+    /**
+     * Write some fields of the stored rule and nothing else.
+     *
+     * Processing marks rules from objects it read earlier, possibly cached copies, and takes no save
+     * lock; persistent::save() would write every field back, undoing a save that moved the rule to
+     * another cohort meanwhile. A rule not stored yet is saved whole, as before.
+     *
+     * @param array $fields Values keyed by field name.
+     * @return void
+     */
+    private function write_flags(array $fields): void {
+        global $DB, $USER;
+
+        foreach ($fields as $name => $value) {
+            $this->set($name, $value);
+        }
+        if (!$this->get('id')) {
+            $this->save();
+            return;
+        }
+
+        $DB->update_record(self::TABLE, (object) (['id' => $this->get('id'), 'timemodified' => time(),
+            'usermodified' => (int) ($USER->id ?? 0)] + $fields));
+        $this->after_update(true);
     }
 
     /**
