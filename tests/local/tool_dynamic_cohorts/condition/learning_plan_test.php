@@ -278,7 +278,17 @@ final class learning_plan_test extends \advanced_testcase {
         $errors = $condition->config_form_validate(['templateids' => range(1, learning_plan::MAX_TEMPLATES + 1)] + $valid);
         $max = get_string('learningplantemplates_max', 'tool_dynamic_cohorts', learning_plan::MAX_TEMPLATES);
         $this->assertSame($max, $errors['templateids'] ?? null);
+        // Every posted copy counts: the posted list is what is stored. The control: the cap itself.
+        $repeated = fn(int $copies) => ['templateids' => array_fill(0, $copies, $this->tid('t1'))] + $valid;
+        $errors = $condition->config_form_validate($repeated(learning_plan::MAX_TEMPLATES + 1));
+        $this->assertSame($max, $errors['templateids'] ?? null);
+        $this->assertSame([], $condition->config_form_validate($repeated(learning_plan::MAX_TEMPLATES)));
         $this->assertArrayHasKey('statuses', $condition->config_form_validate(['statuses' => [7]] + $valid));
+        // A known status repeated past the number of statuses; the control: every status once.
+        $allstatuses = array_keys(learning_plan::get_statuses());
+        $this->assertSame([], $condition->config_form_validate(['statuses' => $allstatuses] + $valid));
+        $toolong = array_fill(0, count($allstatuses) + 1, $allstatuses[0]);
+        $this->assertArrayHasKey('statuses', $condition->config_form_validate(['statuses' => $toolong] + $valid));
     }
 
     /**
@@ -345,5 +355,63 @@ final class learning_plan_test extends \advanced_testcase {
 
         api::delete_plan($plan->get('id'));
         $this->assertFalse($member($user->id));
+    }
+
+    /**
+     * With competencies disabled a new condition is refused; a stored one keeps evaluating.
+     */
+    public function test_new_condition_refused_while_competencies_disabled(): void {
+        $config = $this->config(['t1']);
+        $condition = $this->condition([]);
+
+        set_config('enabled', 1, 'core_competency');
+        $this->assertSame([], $condition->config_form_validate($config));
+
+        set_config('enabled', 0, 'core_competency');
+        $this->assertSame(
+            ['templateids' => get_string('competenciesarenotenabled', 'core_competency')],
+            $condition->config_form_validate($config)
+        );
+        $this->assertFalse($this->condition($config)->is_broken());
+    }
+
+    /**
+     * With competencies disabled the form names no template and says why; enabled, it lists them.
+     */
+    public function test_form_offers_no_template_while_competencies_disabled(): void {
+        $this->setAdminUser();
+        $form = function (): \MoodleQuickForm {
+            $mform = new \MoodleQuickForm('learningplan', 'post', '');
+            $this->condition([])->config_form_add($mform);
+            return $mform;
+        };
+
+        // The control: enabled, the templates are offered and no notice is shown.
+        set_config('enabled', 1, 'core_competency');
+        $enabled = $form();
+        $this->assertArrayHasKey($this->tid('t1'), $this->options($enabled->getElement('templateids')));
+        $this->assertFalse($enabled->elementExists('competenciesdisabled'));
+
+        set_config('enabled', 0, 'core_competency');
+        $disabled = $form();
+        $this->assertSame([], $this->options($disabled->getElement('templateids')));
+        $this->assertSame(
+            get_string('competenciesarenotenabled', 'core_competency'),
+            $disabled->getElement('competenciesdisabled')->toHtml()
+        );
+    }
+
+    /**
+     * The options an autocomplete element offers, keyed by value.
+     *
+     * @param \HTML_QuickForm_element $element The element.
+     * @return array
+     */
+    private function options(\HTML_QuickForm_element $element): array {
+        $options = [];
+        foreach ($element->_options as $option) {
+            $options[$option['attr']['value']] = $option['text'];
+        }
+        return $options;
     }
 }

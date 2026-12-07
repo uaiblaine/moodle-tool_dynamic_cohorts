@@ -1,2 +1,2 @@
 # CC: no cap on the number of competencies.
-s#count\(\$ids\) > self::MAX_COMPETENCIES#false#s;
+s#self::posted_count\(\$data\['competencyids'\]\) > self::MAX_COMPETENCIES#false#s;

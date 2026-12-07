@@ -400,4 +400,29 @@ final class course_completed_test extends \advanced_testcase {
         $this->assertArrayHasKey($user1->id, $actual);
         $this->assertArrayHasKey($user2->id, $actual);
     }
+
+    /**
+     * An operator the form does not offer is refused on save and breaks a stored condition.
+     */
+    public function test_unknown_operator(): void {
+        global $CFG;
+
+        $this->resetAfterTest();
+        $CFG->enablecompletion = 1;
+        $course = $this->getDataGenerator()->create_course(['enablecompletion' => 1]);
+        $config = fn($operator) => ['courseid' => $course->id, 'operator' => $operator, 'timecompleted' => time()];
+
+        $condition = $this->get_condition();
+        $this->assertArrayHasKey('operator', $condition->config_form_validate($config(9)));
+        $this->assertArrayHasKey('operator', $condition->config_form_validate($config('2<b>')));
+        $this->assertSame([], $condition->config_form_validate($config(course_completed::OPERATOR_BEFORE)));
+        $this->assertTrue($this->get_condition($config(9))->is_broken());
+        $this->assertFalse($this->get_condition($config(course_completed::OPERATOR_BEFORE))->is_broken());
+
+        // The form of course_not_completed has no operator: none posted is "any date".
+        $notcompleted = condition_base::get_instance(0, (object) ['classname' => course_not_completed::class]);
+        $this->assertSame([], $notcompleted->config_form_validate(['courseid' => $course->id]));
+        $notcompleted->set_config_data(['courseid' => $course->id]);
+        $this->assertFalse($notcompleted->is_broken());
+    }
 }

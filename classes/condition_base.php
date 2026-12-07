@@ -125,6 +125,13 @@ abstract class condition_base {
     public const SCOPE_KEY = 'scopecontextid';
 
     /**
+     * Standard user fields an administrator can make identity fields: the choices of core's
+     * showuseridentity setting (admin/settings/users.php), without the custom profile fields.
+     */
+    public const IDENTITY_FIELDS = ['username', 'idnumber', 'email', 'phone1', 'phone2', 'department', 'institution',
+        'city', 'country'];
+
+    /**
      * Condition persistent object.
      *
      * @var condition $condition
@@ -142,6 +149,17 @@ abstract class condition_base {
      * @var \core\context|null $scope
      */
     protected $scope = null;
+
+    /**
+     * True while is_outside_recorded_scope() asks validate_scope() again for a rule being processed.
+     *
+     * Processing runs in cron and observers, with no user who wrote the condition to ask, so a check
+     * about the writer (may they see this hidden course?) is made when the condition is written and
+     * saved, and only the place of a referent is checked again here.
+     *
+     * @var bool $rechecking
+     */
+    protected $rechecking = false;
 
     /**
      * Protected constructor.
@@ -250,6 +268,56 @@ abstract class condition_base {
     }
 
     /**
+     * Whether the current user, writing in a course category, may use this condition at all.
+     *
+     * supports_category_scope() says whether the condition can be held to a category, whoever
+     * writes it; this says whether the writer may read what it matches on. A condition that reads a
+     * site-wide user attribute core shows only with a capability over every user (the
+     * authentication method, a field the site hides) says no to a writer without it: matching on a
+     * value is a way of reading it. Asked by the condition form before it is built and by the
+     * condition's validate_scope() when the rule is saved; never while a rule is processed, which
+     * has no writer to ask. Unscoped, always true.
+     *
+     * @return bool
+     */
+    public function scoped_user_may_use(): bool {
+        return true;
+    }
+
+    /**
+     * Whether a standard user field may be matched by the user writing the condition in the scope.
+     *
+     * Core's rules for showing it, read for the writer: a field the site hides ($CFG->hiddenuserfields)
+     * only with moodle/user:viewhiddendetails in the system context, the authentication method only
+     * with moodle/user:viewalldetails there (core shows it on the profile only to that holder), and a
+     * field core can list as an identity field ($CFG->showuseridentity) only where it is one in the
+     * scope for this user ({@see \core_user\fields::get_identity_fields()}). Always true unscoped.
+     *
+     * @param string $field Column of {user}.
+     * @return bool
+     */
+    protected function user_field_in_scope(string $field): bool {
+        global $CFG;
+
+        if ($this->scope === null) {
+            return true;
+        }
+
+        $system = \core\context\system::instance();
+        $hidden = in_array($field, explode(',', (string) ($CFG->hiddenuserfields ?? '')), true);
+        if ($hidden && !has_capability('moodle/user:viewhiddendetails', $system)) {
+            return false;
+        }
+        if ($field === 'auth') {
+            return has_capability('moodle/user:viewalldetails', $system);
+        }
+        if (in_array($field, self::IDENTITY_FIELDS, true)) {
+            return in_array($field, \core_user\fields::get_identity_fields($this->scope, false), true);
+        }
+        return true;
+    }
+
+    /**
      * Set the course category context the condition is written for; null for none.
      *
      * @param \core\context|null $scope Course category context, or null when unscoped.
@@ -335,9 +403,11 @@ abstract class condition_base {
 
         $previous = $this->scope;
         $this->set_scope($recorded);
+        $this->rechecking = true;
         try {
             return !empty($this->validate_scope());
         } finally {
+            $this->rechecking = false;
             $this->set_scope($previous);
         }
     }
@@ -358,19 +428,47 @@ abstract class condition_base {
     /**
      * Whether a course lies inside the scope; a course that does not exist does not.
      *
+     * While the condition is written (form and save), also whether the writer may see the course:
+     * a hidden one only with moodle/course:viewhiddencourses in it, the rule core lists courses by,
+     * so validation accepts exactly what {@see self::add_course_element()} offers. While a rule is
+     * processed ({@see self::$rechecking}) only the place counts: there is no writer to ask.
+     *
      * @param int $courseid Course id.
      * @return bool
      */
     protected function course_in_scope(int $courseid): bool {
+        global $DB;
+
         $context = \core\context\course::instance($courseid, IGNORE_MISSING);
-        return $context ? $this->in_scope($context) : $this->scope === null;
+        if (!$context) {
+            return $this->scope === null;
+        }
+        if (!$this->in_scope($context)) {
+            return false;
+        }
+        if ($this->scope === null || $this->rechecking) {
+            return true;
+        }
+        return self::course_listed((int) $DB->get_field('course', 'visible', ['id' => $courseid]), $context);
+    }
+
+    /**
+     * Whether core lists a course to the current user: a visible one, or a hidden one to a holder of viewhiddencourses.
+     *
+     * @param int $visible The course's visible flag.
+     * @param \core\context\course $context The course's context.
+     * @return bool
+     */
+    private static function course_listed(int $visible, \core\context\course $context): bool {
+        return $visible === 1 || has_capability('moodle/course:viewhiddencourses', $context);
     }
 
     /**
      * Add a course selector: core's searchable course element, or the scope's courses when scoped.
      *
      * Core's element searches every course the user may see, so a category-level user gets a
-     * list of the courses under the scope instead.
+     * list of the courses under the scope instead, held to the same visibility rule
+     * ({@see self::course_in_scope()}).
      *
      * @param \MoodleQuickForm $mform The form.
      * @param string $name Element name.
@@ -385,7 +483,7 @@ abstract class condition_base {
             return;
         }
 
-        $sql = "SELECT c.id, c.fullname
+        $sql = "SELECT c.id, c.fullname, c.visible
                   FROM {course} c
                   JOIN {context} ctx ON ctx.instanceid = c.id AND ctx.contextlevel = :courselevel
                  WHERE " . $DB->sql_like('ctx.path', ':path');
@@ -397,6 +495,9 @@ abstract class condition_base {
         $options = ['' => get_string('choosedots')];
         foreach ($DB->get_records_sql($sql . ' ORDER BY c.fullname', $params) as $course) {
             $coursecontext = \core\context\course::instance($course->id);
+            if (!self::course_listed((int) $course->visible, $coursecontext)) {
+                continue;
+            }
             $options[$course->id] = format_string($course->fullname, true, ['context' => $coursecontext]);
         }
         $mform->addElement('autocomplete', $name, $label, $options);
@@ -452,7 +553,28 @@ abstract class condition_base {
     }
 
     /**
-     * The cohorts usable from the scope, keyed by id: {@see self::scoped_cohorts_sql()}.
+     * SQL restricting a cohort table to the cohorts a condition may name: those no other plugin owns.
+     *
+     * The same cohorts {@see cohort_manager::get_cohorts()} lists (its default): a cohort another
+     * component claims is left out, and one this plugin manages is kept. Offering more in a category
+     * than the unscoped list holds made a cohort_membership condition broken right after its save.
+     *
+     * @param string $cohortalias Alias of the {cohort} table.
+     * @return array [string $sql, array $params]
+     */
+    protected static function nameable_cohorts_sql(string $cohortalias): array {
+        $noneparam = condition_sql::generate_param_alias();
+        $ownparam = condition_sql::generate_param_alias();
+        return [
+            "({$cohortalias}.component = :{$noneparam} OR {$cohortalias}.component = :{$ownparam})",
+            [$noneparam => '', $ownparam => cohort_manager::COHORT_COMPONENT],
+        ];
+    }
+
+    /**
+     * The cohorts usable from the scope that a condition may name, keyed by id.
+     *
+     * {@see self::scoped_cohorts_sql()} and {@see self::nameable_cohorts_sql()}.
      *
      * @return array Cohort records.
      */
@@ -460,7 +582,82 @@ abstract class condition_base {
         global $DB;
 
         [$sql, $params] = self::scoped_cohorts_sql('c', $this->scope);
-        return $DB->get_records_sql("SELECT c.* FROM {cohort} c WHERE {$sql} ORDER BY c.name, c.idnumber", $params);
+        [$ownersql, $ownerparams] = self::nameable_cohorts_sql('c');
+        return $DB->get_records_sql(
+            "SELECT c.* FROM {cohort} c WHERE {$sql} AND {$ownersql} ORDER BY c.name, c.idnumber",
+            $params + $ownerparams
+        );
+    }
+
+    /**
+     * The positive integer ids of a list, or null when the value is not such a list.
+     *
+     * Every element must be an integer above 0 or a string of its digits: "12<img>" is refused,
+     * never read as 12 the way intval() reads it, so what validation accepts is what get_sql()
+     * binds and the description prints. The config data reaches the save as JSON the client wrote.
+     *
+     * @param mixed $value A stored or posted value.
+     * @return int[]|null The ids in the order given, or null.
+     */
+    protected static function positive_ids($value): ?array {
+        if (!is_array($value)) {
+            return null;
+        }
+        $ids = [];
+        foreach ($value as $id) {
+            if (is_int($id) && $id > 0) {
+                $ids[] = $id;
+            } else if (is_string($id) && preg_match('/^[1-9][0-9]{0,17}$/', $id)) {
+                $ids[] = (int) $id;
+            } else {
+                return null;
+            }
+        }
+        return $ids;
+    }
+
+    /**
+     * How many values a posted list holds, repeats included: the posted list is what is stored.
+     *
+     * A cap on a list of ids counts this, not the ids left after cleaning, or one id repeated
+     * past the cap is stored as posted.
+     *
+     * @param mixed $value A posted list or a single value.
+     * @return int
+     */
+    protected static function posted_count($value): int {
+        return is_array($value) ? count($value) : 1;
+    }
+
+    /**
+     * An integer read from config data, or null when the value is not one.
+     *
+     * Accepts an integer or a string of its digits, as a select element posts it; nothing else,
+     * so an operator or a period of "1abc" is refused rather than read as 1.
+     *
+     * @param mixed $value A stored or posted value.
+     * @return int|null
+     */
+    protected static function int_value($value): ?int {
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_string($value) && preg_match('/^(0|-?[1-9][0-9]{0,17})$/', $value)) {
+            return (int) $value;
+        }
+        return null;
+    }
+
+    /**
+     * Whether a value is one of the keys of a list the form offers (operators, periods, ...).
+     *
+     * @param mixed $value A stored or posted value.
+     * @param array $options Labels keyed by integer value.
+     * @return bool
+     */
+    protected static function is_offered_int($value, array $options): bool {
+        $int = self::int_value($value);
+        return $int !== null && array_key_exists($int, $options);
     }
 
     /**

@@ -81,6 +81,10 @@ class competency_proficiency extends condition_base {
      * @param \MoodleQuickForm $mform The form.
      */
     public function config_form_add(\MoodleQuickForm $mform): void {
+        if (!get_config('core_competency', 'enabled')) {
+            $mform->addElement('static', 'competenciesdisabled', '', get_string('competenciesarenotenabled', 'core_competency'));
+        }
+
         $mform->addElement('autocomplete', 'competencyids', get_string('competencyids', 'tool_dynamic_cohorts'), [], [
             'multiple' => true,
             'ajax' => 'tool_dynamic_cohorts/competency_selector',
@@ -125,12 +129,19 @@ class competency_proficiency extends condition_base {
     public function config_form_validate(array $data): array {
         global $DB;
 
+        /* A new or changed condition needs the subsystem: with competencies disabled core offers
+           none of its pages, and the condition is not offered either (check_broken()). A condition
+           already stored keeps evaluating; only writing one is refused. */
+        if (!get_config('core_competency', 'enabled')) {
+            return ['competencyids' => get_string('competenciesarenotenabled', 'core_competency')];
+        }
+
         $errors = [];
 
         $ids = self::clean_ids($data['competencyids'] ?? []);
         if (empty($ids)) {
             $errors['competencyids'] = get_string('required');
-        } else if (count($ids) > self::MAX_COMPETENCIES) {
+        } else if (self::posted_count($data['competencyids']) > self::MAX_COMPETENCIES) {
             $errors['competencyids'] = get_string('competencyids_max', 'tool_dynamic_cohorts', self::MAX_COMPETENCIES);
         } else {
             [$insql, $params] = $DB->get_in_or_equal($ids);

@@ -58,6 +58,8 @@ class search_competencies extends external_api {
     /**
      * Competencies matching the query, among those of the frameworks usable where the rule is edited.
      *
+     * None while competencies are disabled on the site.
+     *
      * Read from the tables, not through \core_competency\api, whose listing follows the viewer's
      * competency capabilities rather than the rule manager's.
      *
@@ -74,6 +76,14 @@ class search_competencies extends external_api {
         $context = rule_access::context_from_id($params['contextid']);
         self::validate_context($context);
         rule_access::require_manage($context);
+
+        /* Nothing to offer with competencies disabled: the condition is not offered then and its
+           save is refused (competency_proficiency::config_form_validate()). An empty list rather
+           than an exception, because the only caller is the selector's search-as-you-type, which
+           would show an error dialog per keystroke; nothing is read either way. */
+        if (!get_config('core_competency', 'enabled')) {
+            return [];
+        }
 
         $sqlparams = [];
         $where = [];

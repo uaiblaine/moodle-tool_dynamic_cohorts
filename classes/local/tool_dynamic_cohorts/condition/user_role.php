@@ -145,6 +145,16 @@ class user_role extends condition_base {
             return $errors;
         }
 
+        // The save takes the config data from the JSON the client wrote: an operator the form offers.
+        if (!self::is_offered_int($data['operator'] ?? self::OPERATOR_HAVE_ROLE, $this->get_operators())) {
+            $errors['operator'] = get_string('required');
+        }
+
+        // A role the form offers: get_all_roles() leaves out the guest role, which core never assigns.
+        if (!self::is_offered_int($data['roleid'] ?? null, $this->get_all_roles())) {
+            $errors['roleid'] = get_string('required');
+        }
+
         if (empty($data['courseid']) && $data['contextlevel'] == CONTEXT_COURSE) {
             $errors['courseid'] = get_string('required');
         }
@@ -221,7 +231,8 @@ class user_role extends condition_base {
      * @return int
      */
     protected function get_operator_value(): int {
-        return $this->get_config_data()['operator'] ?? self::OPERATOR_HAVE_ROLE;
+        // An operator that is not an integer reads as none of them (-1), which is_broken() refuses.
+        return self::int_value($this->get_config_data()['operator'] ?? self::OPERATOR_HAVE_ROLE) ?? -1;
     }
 
     /**
@@ -335,8 +346,8 @@ class user_role extends condition_base {
 
         global $DB;
 
-        // Missing role.
-        if (!$DB->get_record('role', ['id' => $this->get_roleid_value()])) {
+        // Missing role, or one the form does not offer (the guest role).
+        if (!array_key_exists($this->get_roleid_value(), $this->get_all_roles())) {
             return get_string('missingrole', 'tool_dynamic_cohorts');
         }
 
@@ -397,25 +408,24 @@ class user_role extends condition_base {
                            role by a system-level assignment matched while the box was
                            clear and stopped matching the moment it was ticked. Since
                            process_rule() deletes members who no longer match, ticking a
-                           box that reads as "more" silently removed them from the cohort. */
-                        $contextids = $context->get_parent_context_ids(true);
-                        $pathlike = $DB->sql_like('ctx.path', ':pathpattern');
-                        $descendantsql = "SELECT ctx.id
-                                            FROM {context} ctx
-                                           WHERE {$pathlike}";
-                        $descendants = $DB->get_records_sql(
-                            $descendantsql,
-                            ['pathpattern' => $DB->sql_like_escape($context->path) . '/%']
-                        );
-                        $contextids = array_merge($contextids, array_keys($descendants));
+                           box that reads as "more" silently removed them from the cohort.
 
-                        [$contextsql, $cparams] = $DB->get_in_or_equal(
-                            $contextids,
+                           The descendants stay in the database, as a subquery on the path:
+                           loading every one of their ids into an IN list bound one parameter
+                           each, and a large category passed PostgreSQL's 65535 limit. */
+                        [$parentsql, $parentparams] = $DB->get_in_or_equal(
+                            $context->get_parent_context_ids(true),
                             SQL_PARAMS_NAMED,
                             condition_sql::generate_param_alias()
                         );
-                        $params = array_merge($params, $cparams);
-                        $innerwhere .= " AND $ratable.contextid $contextsql";
+                        $ctxtable = condition_sql::generate_table_alias();
+                        $pathparam = condition_sql::generate_param_alias();
+                        $params = array_merge($params, $parentparams, [$pathparam => $DB->sql_like_escape($context->path) . '/%']);
+                        $pathlike = $DB->sql_like("{$ctxtable}.path", ":{$pathparam}");
+                        $innerwhere .= " AND ($ratable.contextid $parentsql
+                                              OR $ratable.contextid IN (SELECT {$ctxtable}.id
+                                                                          FROM {context} {$ctxtable}
+                                                                         WHERE {$pathlike}))";
                     } else {
                         [$parentcontexsql, $parentcparams] = $DB->get_in_or_equal(
                             $context->get_parent_context_ids(true),
@@ -478,8 +488,13 @@ class user_role extends condition_base {
                 return true;
             }
 
-            // Check role exists.
-            if (!$DB->get_record('role', ['id' => $this->get_roleid_value()])) {
+            // An operator the form does not offer: get_sql() would read it as "does not have the role".
+            if (!array_key_exists($this->get_operator_value(), $this->get_operators())) {
+                return true;
+            }
+
+            // Check the role exists and is one the form offers: not the guest role.
+            if (!array_key_exists($this->get_roleid_value(), $this->get_all_roles())) {
                 return true;
             }
 

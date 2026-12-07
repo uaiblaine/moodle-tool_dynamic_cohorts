@@ -157,7 +157,7 @@ final class rule_test extends \advanced_testcase {
         $this->assertFalse($rule->is_broken());
         $this->assertTrue($rule->is_enabled());
 
-        $rule->mark_broken();
+        $rule->mark_broken(rule::BROKEN_CONDITION);
         $this->assertTrue($rule->is_broken());
         $this->assertFalse($rule->is_enabled());
 
@@ -184,5 +184,41 @@ final class rule_test extends \advanced_testcase {
 
         $rule->save();
         $this->assertSame(false, $cache->get($rule->get('id')));
+    }
+
+    /**
+     * Marking a rule read before another save moved it writes its flags and nothing else.
+     *
+     * Processing marks rules from objects it read earlier, possibly cached, without the save lock.
+     */
+    public function test_marking_a_stale_rule_keeps_what_another_save_wrote(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $old = (int) $this->getDataGenerator()->create_cohort()->id;
+        $new = (int) $this->getDataGenerator()->create_cohort()->id;
+        $rule = new rule(0, (object) ['name' => 'Stale', 'cohortid' => $old, 'broken' => 0, 'enabled' => 1]);
+        $rule->save();
+        $ruleid = (int) $rule->get('id');
+
+        // Another save moves the rule after this copy was read.
+        $moved = new rule($ruleid);
+        $moved->set('cohortid', $new);
+        $moved->set('name', 'Moved');
+        $moved->save();
+
+        $this->assertTrue($rule->mark_broken(rule::BROKEN_MATCHING_FAILED));
+        $row = $DB->get_record(rule::TABLE, ['id' => $ruleid]);
+        // The control: the flags are written.
+        $this->assertSame(1, (int) $row->broken);
+        $this->assertSame(0, (int) $row->enabled);
+        $this->assertSame($new, (int) $row->cohortid);
+        $this->assertSame('Moved', $row->name);
+
+        $rule->mark_unbroken();
+        $row = $DB->get_record(rule::TABLE, ['id' => $ruleid]);
+        $this->assertSame(0, (int) $row->broken);
+        $this->assertSame($new, (int) $row->cohortid);
+        $this->assertSame('Moved', $row->name);
     }
 }
