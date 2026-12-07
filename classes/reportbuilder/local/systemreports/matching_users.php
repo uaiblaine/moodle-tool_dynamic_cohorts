@@ -19,6 +19,7 @@ namespace tool_dynamic_cohorts\reportbuilder\local\systemreports;
 use core_reportbuilder\local\entities\user;
 use core_reportbuilder\system_report;
 use tool_dynamic_cohorts\condition_manager;
+use tool_dynamic_cohorts\condition_sql;
 use tool_dynamic_cohorts\local\rule_access;
 use tool_dynamic_cohorts\rule;
 
@@ -40,6 +41,12 @@ class matching_users extends system_report {
         // Not MUST_EXIST: core runs initialise() before can_view(), and a missing rule must be
         // refused like a rule out of reach, not answered with a different exception.
         $rule = rule::get_record(['id' => $ruleid]) ?: null;
+        /* Nothing of the rule is read further for a viewer core will refuse next: its conditions
+           would be built, and how they fail (an exception, a broken referent) would tell a reader
+           who may not see the rule something about it. Such a rule reads as a missing one. */
+        if (!$this->can_view()) {
+            $rule = null;
+        }
 
         $userentity = new user();
         $userentity->set_table_alias('user', 'u');
@@ -48,9 +55,17 @@ class matching_users extends system_report {
         $this->add_entity($userentity);
 
         $conditions = $rule ? $rule->get_condition_records() : [];
-        $sql = condition_manager::build_sql_data($conditions, $rule ? $rule->get('operator') : 0);
+        /* A condition that throws lists nobody, as a broken rule does; rule_manager catches the same
+           failure where it matches and counts ({@see rule_manager::get_matching_users()}). */
+        try {
+            $sql = condition_manager::build_sql_data($conditions, $rule ? $rule->get('operator') : 0);
+            $failed = false;
+        } catch (\Throwable $exception) {
+            $sql = new condition_sql('', '1=0', []);
+            $failed = true;
+        }
 
-        if (empty($conditions) || $rule->is_broken()) {
+        if (empty($conditions) || $failed || $rule->is_broken()) {
             // No conditions. Filter out all users.
             $this->add_base_condition_sql(' true = false');
         } else {

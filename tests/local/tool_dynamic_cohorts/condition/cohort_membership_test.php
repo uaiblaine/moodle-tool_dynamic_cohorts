@@ -306,4 +306,103 @@ final class cohort_membership_test extends \advanced_testcase {
             '\core\event\cohort_member_removed',
         ], $this->get_condition()->get_events());
     }
+
+    /**
+     * Cohort ids must be integers: "5<img>" is refused, never read as cohort 5.
+     */
+    public function test_cohort_ids_must_be_integers(): void {
+        $this->resetAfterTest();
+        $generator = $this->getDataGenerator();
+
+        $cohort = $generator->create_cohort();
+        $good = ['cohort_membership_operator' => 1, 'cohort_membership_value' => [(string) $cohort->id]];
+        $bad = ['cohort_membership_operator' => 1, 'cohort_membership_value' => [$cohort->id . '<img src=x>']];
+
+        // The control beside each refusal.
+        $condition = $this->get_condition();
+        $this->assertSame([], $condition->config_form_validate($good));
+        $this->assertArrayHasKey('cohort_membership_value', $condition->config_form_validate($bad));
+        $this->assertFalse($this->get_condition($good)->is_broken());
+        $this->assertTrue($this->get_condition($bad)->is_broken());
+        $this->assertStringNotContainsString('img', $this->get_condition($bad)->get_config_description());
+
+        // In a category the scope check refuses it too, where intval() used to read the cohort's id.
+        $category = \core\context\coursecat::instance($generator->create_category()->id);
+        $scoped = $generator->create_cohort(['contextid' => $category->id]);
+        $inscope = $this->get_condition(['cohort_membership_operator' => 1, 'cohort_membership_value' => [(string) $scoped->id]]);
+        $inscope->set_scope($category);
+        $this->assertSame([], $inscope->validate_scope());
+        $tampered = $this->get_condition(['cohort_membership_operator' => 1, 'cohort_membership_value' => [$scoped->id . 'x']]);
+        $tampered->set_scope($category);
+        $this->assertArrayHasKey('cohort_membership_value', $tampered->validate_scope());
+    }
+
+    /**
+     * A condition names at most MAX_COHORTS cohorts.
+     */
+    public function test_cohort_list_is_bounded(): void {
+        $ids = range(1, cohort_membership::MAX_COHORTS + 1);
+        $condition = $this->get_condition();
+
+        $this->assertArrayHasKey('cohort_membership_value', $condition->config_form_validate(
+            ['cohort_membership_operator' => 1, 'cohort_membership_value' => $ids]
+        ));
+        // The control: the cap itself.
+        $this->assertSame([], $condition->config_form_validate(
+            ['cohort_membership_operator' => 1, 'cohort_membership_value' => array_slice($ids, 0, cohort_membership::MAX_COHORTS)]
+        ));
+    }
+
+    /**
+     * An operator the form does not offer is refused on save and breaks a stored condition.
+     */
+    public function test_unknown_operator(): void {
+        $this->resetAfterTest();
+        $cohort = $this->getDataGenerator()->create_cohort();
+        $config = fn($operator) => ['cohort_membership_operator' => $operator, 'cohort_membership_value' => [$cohort->id]];
+
+        $condition = $this->get_condition();
+        $this->assertArrayHasKey('cohort_membership_operator', $condition->config_form_validate($config(3)));
+        $this->assertSame([], $condition->config_form_validate($config(cohort_membership::OPERATOR_IS_NOT_MEMBER_OF)));
+        $this->assertTrue($this->get_condition($config(3))->is_broken());
+        $this->assertFalse($this->get_condition($config(cohort_membership::OPERATOR_IS_NOT_MEMBER_OF))->is_broken());
+    }
+
+    /**
+     * In a category, only the cohorts the unscoped list holds: none another component owns.
+     */
+    public function test_scope_offers_only_cohorts_a_condition_may_name(): void {
+        $this->resetAfterTest();
+        $generator = $this->getDataGenerator();
+
+        $category = \core\context\coursecat::instance($generator->create_category()->id);
+        $plain = $generator->create_cohort(['contextid' => $category->id]);
+        $managed = $generator->create_cohort(['contextid' => $category->id, 'component' => 'tool_dynamic_cohorts']);
+        $other = $generator->create_cohort(['contextid' => $category->id, 'component' => 'enrol_meta']);
+
+        $scoped = function (int $cohortid) use ($category): condition_base {
+            $condition = $this->get_condition(['cohort_membership_operator' => 1, 'cohort_membership_value' => [$cohortid]]);
+            $condition->set_scope($category);
+            return $condition;
+        };
+
+        // The form's list.
+        $condition = $scoped((int) $plain->id);
+        $offered = (new \ReflectionMethod($condition, 'get_all_cohorts'))->invoke($condition);
+        $this->assertArrayHasKey($plain->id, $offered);
+        $this->assertArrayHasKey($managed->id, $offered);
+        $this->assertArrayNotHasKey($other->id, $offered);
+
+        // The save's check agrees with it.
+        $this->assertSame([], $scoped((int) $plain->id)->validate_scope());
+        $this->assertSame([], $scoped((int) $managed->id)->validate_scope());
+        $this->assertArrayHasKey('cohort_membership_value', $scoped((int) $other->id)->validate_scope());
+
+        // Why: processing reads the unscoped list, where that cohort breaks the condition.
+        $stored = fn($cohort) => $this->get_condition(
+            ['cohort_membership_operator' => 1, 'cohort_membership_value' => [$cohort->id]]
+        );
+        $this->assertTrue($stored($other)->is_broken());
+        $this->assertFalse($stored($plain)->is_broken());
+    }
 }

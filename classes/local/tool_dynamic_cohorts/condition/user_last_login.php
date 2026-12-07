@@ -53,12 +53,55 @@ class user_last_login extends condition_base {
     public const OPERATOR_IN_LAST = 5;
 
     /**
+     * Largest period an "in the last" condition takes, in any unit: 1000 hours to 1000 years.
+     *
+     * Bounds what strtotime() is given; a longer window means "ever", which is its own operator.
+     */
+    public const MAX_PERIOD_VALUE = 1000;
+
+    /**
      * Available to category-level users: it refers to nothing outside the user (D2).
      *
      * @return bool
      */
     public function supports_category_scope(): bool {
         return true;
+    }
+
+    /**
+     * The {user} field core may hide from the writer ($CFG->hiddenuserfields), or null when none governs it.
+     *
+     * @return string|null
+     */
+    protected function hideable_field(): ?string {
+        return 'lastaccess';
+    }
+
+    /**
+     * A category-level user matches on the last access only where core shows it to them.
+     *
+     * {@see condition_base::user_field_in_scope()}: a site that hides it shows it only to holders
+     * of moodle/user:viewhiddendetails in the system context.
+     *
+     * @return bool
+     */
+    public function scoped_user_may_use(): bool {
+        $field = $this->hideable_field();
+        return $field === null || $this->user_field_in_scope($field);
+    }
+
+    /**
+     * Errors when the writer may not read the date this condition matches on.
+     *
+     * Not checked again while the rule is processed: it depends on the writer's capabilities.
+     *
+     * @return array
+     */
+    public function validate_scope(): array {
+        if ($this->scope !== null && !$this->scoped_user_may_use()) {
+            return ['operator' => get_string('outofscope', 'tool_dynamic_cohorts')];
+        }
+        return [];
     }
 
     /**
@@ -139,21 +182,38 @@ class user_last_login extends condition_base {
 
         /* Checked here because the save takes the config data from the JSON the client wrote, not
            from this form's select elements: an unknown period type reached the description raw. */
-        if (!array_key_exists((int) ($data['operator'] ?? -1), $this->get_operators())) {
+        if (!self::is_offered_int($data['operator'] ?? null, $this->get_operators())) {
             $errors['operator'] = get_string('required');
             return $errors;
         }
 
-        if ($data['operator'] == self::OPERATOR_IN_LAST) {
+        $operator = self::int_value($data['operator']);
+        if ($operator === self::OPERATOR_IN_LAST) {
             $periodtype = $data['period_type'] ?? null;
-            if (empty($data['period_value'])) {
-                $errors['period'] = get_string('required');
+            if (!self::is_period_value($data['period_value'] ?? null)) {
+                $errors['period'] = get_string('periodvalue_range', 'tool_dynamic_cohorts', self::MAX_PERIOD_VALUE);
             } else if (!is_string($periodtype) || !array_key_exists($periodtype, $this->get_period_options())) {
                 $errors['period'] = get_string('required');
+            }
+        } else if (in_array($operator, [self::OPERATOR_BEFORE, self::OPERATOR_AFTER], true)) {
+            $time = self::int_value($data['time'] ?? null);
+            if ($time === null || $time <= 0) {
+                $errors['time'] = get_string('required');
             }
         }
 
         return $errors;
+    }
+
+    /**
+     * Whether a period value is a whole number from 1 to MAX_PERIOD_VALUE.
+     *
+     * @param mixed $value A stored or posted value.
+     * @return bool
+     */
+    protected static function is_period_value($value): bool {
+        $int = self::int_value($value);
+        return $int !== null && $int >= 1 && $int <= self::MAX_PERIOD_VALUE;
     }
 
     /**
@@ -162,7 +222,7 @@ class user_last_login extends condition_base {
      * @return int
      */
     protected function get_time_value(): int {
-        return $this->get_config_data()['time'] ?? 0;
+        return self::int_value($this->get_config_data()['time'] ?? 0) ?? 0;
     }
 
     /**
@@ -171,7 +231,8 @@ class user_last_login extends condition_base {
      * @return int
      */
     protected function get_operator_value(): int {
-        return $this->get_config_data()['operator'] ?? self::OPERATOR_EVER;
+        // An operator that is not an integer reads as none of them (-1), which is_broken() refuses.
+        return self::int_value($this->get_config_data()['operator'] ?? self::OPERATOR_EVER) ?? -1;
     }
 
     /**
@@ -180,7 +241,7 @@ class user_last_login extends condition_base {
      * @return int
      */
     protected function get_period_value_value(): int {
-        return $this->get_config_data()['period_value'] ?? 0;
+        return self::int_value($this->get_config_data()['period_value'] ?? 0) ?? 0;
     }
 
     /**
@@ -189,7 +250,8 @@ class user_last_login extends condition_base {
      * @return string
      */
     protected function get_period_type_value(): string {
-        return $this->get_config_data()['period_type'] ?? '';
+        $type = $this->get_config_data()['period_type'] ?? '';
+        return is_string($type) ? $type : '';
     }
 
     /**
@@ -306,7 +368,19 @@ class user_last_login extends condition_base {
         if (!empty($this->get_config_data())) {
             $operator = $this->get_operator_value();
 
-            if ($operator == self::OPERATOR_IN_LAST && empty($this->get_period_value_value())) {
+            // An operator the form does not offer has no branch in get_sql().
+            if (!array_key_exists($operator, $this->get_operators())) {
+                return true;
+            }
+
+            /* A period outside 1..MAX_PERIOD_VALUE, or of a type the form does not offer, gives
+               strtotime() what it cannot read: false, bound as the lower date, matched everyone. */
+            if (
+                $operator == self::OPERATOR_IN_LAST && (
+                    !self::is_period_value($this->get_config_data()['period_value'] ?? null)
+                    || !array_key_exists($this->get_period_type_value(), $this->get_period_options())
+                )
+            ) {
                 return true;
             }
 

@@ -138,4 +138,25 @@ final class search_competencies_test extends \advanced_testcase {
         $this->setAdminUser();
         $this->assertCount(4, $this->call('', $context->id)['data']);
     }
+
+    /**
+     * Nothing is served while competencies are disabled.
+     */
+    public function test_nothing_while_competencies_disabled(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $generator = $this->getDataGenerator()->get_plugin_generator('core_competency');
+        $framework = $generator->create_framework();
+        $generator->create_competency(['competencyframeworkid' => $framework->get('id')]);
+
+        // The control.
+        set_config('enabled', 1, 'core_competency');
+        $this->assertCount(1, $this->call('')['data']);
+
+        set_config('enabled', 0, 'core_competency');
+        $response = $this->call('');
+        $this->assertFalse($response['error']);
+        $this->assertSame([], $response['data']);
+    }
 }

@@ -346,4 +346,22 @@ final class learning_plan_test extends \advanced_testcase {
         api::delete_plan($plan->get('id'));
         $this->assertFalse($member($user->id));
     }
+
+    /**
+     * With competencies disabled a new condition is refused; a stored one keeps evaluating.
+     */
+    public function test_new_condition_refused_while_competencies_disabled(): void {
+        $config = $this->config(['t1']);
+        $condition = $this->condition([]);
+
+        set_config('enabled', 1, 'core_competency');
+        $this->assertSame([], $condition->config_form_validate($config));
+
+        set_config('enabled', 0, 'core_competency');
+        $this->assertSame(
+            ['templateids' => get_string('competenciesarenotenabled', 'core_competency')],
+            $condition->config_form_validate($config)
+        );
+        $this->assertFalse($this->condition($config)->is_broken());
+    }
 }

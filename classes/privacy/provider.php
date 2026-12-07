@@ -110,6 +110,12 @@ class provider implements core_userlist_provider, metadata_provider, plugin_prov
     public static function export_user_data(approved_contextlist $contextlist) {
         global $DB;
 
+        // The data lives in the system context only (get_contexts_for_userid()); nothing is exported unless it was approved.
+        $approved = array_filter($contextlist->get_contexts(), fn(\context $context) => $context instanceof \context_system);
+        if (empty($approved)) {
+            return;
+        }
+
         $user = $contextlist->get_user();
 
         // Rules.
@@ -205,10 +211,12 @@ class provider implements core_userlist_provider, metadata_provider, plugin_prov
     public static function delete_data_for_users(approved_userlist $userlist) {
         global $DB;
         $context = $userlist->get_context();
-        if (!$context instanceof \context_system) {
+        $userids = $userlist->get_userids();
+        // Core does not send an empty list today; get_in_or_equal() would throw on one.
+        if (!$context instanceof \context_system || empty($userids)) {
             return;
         }
-        [$userinsql, $userinparams] = $DB->get_in_or_equal($userlist->get_userids(), SQL_PARAMS_NAMED);
+        [$userinsql, $userinparams] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
 
         $DB->set_field_select('tool_dynamic_cohorts', 'usermodified', 0, ' usermodified ' . $userinsql, $userinparams);
         $DB->set_field_select('tool_dynamic_cohorts_c', 'usermodified', 0, ' usermodified ' . $userinsql, $userinparams);
