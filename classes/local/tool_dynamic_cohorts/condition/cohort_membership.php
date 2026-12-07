@@ -190,11 +190,12 @@ class cohort_membership extends condition_base {
         $errors = [];
 
         /* The save takes the config data from the JSON the client wrote: every element must be a
-           cohort id, and the list is bounded like the competency condition's. */
+           cohort id, and the list is bounded like the competency condition's. The bound counts
+           every element, repeats included: the posted list is what is stored. */
         $ids = self::positive_ids($data[$this->get_cohort_field()] ?? null);
         if (empty($ids)) {
             $errors[$this->get_cohort_field()] = get_string('pleaseselectcohort', 'tool_dynamic_cohorts');
-        } else if (count(array_unique($ids)) > self::MAX_COHORTS) {
+        } else if (count($ids) > self::MAX_COHORTS) {
             $errors[$this->get_cohort_field()] = get_string('cohorts_max', 'tool_dynamic_cohorts', self::MAX_COHORTS);
         }
 
@@ -239,7 +240,7 @@ class cohort_membership extends condition_base {
      * @return int[]
      */
     protected function get_configured_cohorts(): array {
-        return self::positive_ids($this->get_config_data()[$this->get_cohort_field()] ?? []) ?? [];
+        return array_values(array_unique(self::positive_ids($this->get_config_data()[$this->get_cohort_field()] ?? []) ?? []));
     }
 
     /**

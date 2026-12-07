@@ -385,6 +385,11 @@ final class competency_proficiency_test extends \advanced_testcase {
         $errors = $condition->config_form_validate(['competencyids' => $toomany] + $valid);
         $max = get_string('competencyids_max', 'tool_dynamic_cohorts', competency_proficiency::MAX_COMPETENCIES);
         $this->assertSame($max, $errors['competencyids'] ?? null);
+        // Every posted copy counts: the posted list is what is stored. The control: the cap itself.
+        $repeated = fn(int $copies) => ['competencyids' => array_fill(0, $copies, $valid['competencyids'][0])] + $valid;
+        $errors = $condition->config_form_validate($repeated(competency_proficiency::MAX_COMPETENCIES + 1));
+        $this->assertSame($max, $errors['competencyids'] ?? null);
+        $this->assertSame([], $condition->config_form_validate($repeated(competency_proficiency::MAX_COMPETENCIES)));
         $nocourse = ['source' => competency_proficiency::SOURCE_COURSE, 'courseid' => 999999] + $valid;
         $this->assertArrayHasKey('courseid', $condition->config_form_validate($nocourse));
     }

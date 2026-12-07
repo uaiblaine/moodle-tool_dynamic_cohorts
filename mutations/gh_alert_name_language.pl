@@ -1,0 +1,2 @@
+# GH: the rule's name is formatted once, in the language the task runs in, for every recipient.
+s{(\n\s+\$sent = 0;\n)(.*?)\n\s+// In the recipient's language too[^\n]*\n(\s+\$plainname = [^\n]*\n)(\s+\$htmlname = [^\n]*\n)}{\n        \$plainname = format_string(\$rule->get('name'), true, ['context' => \$context, 'escape' => false]);\n        \$htmlname = format_string(\$rule->get('name'), true, ['context' => \$context]);$1$2\n}s;
