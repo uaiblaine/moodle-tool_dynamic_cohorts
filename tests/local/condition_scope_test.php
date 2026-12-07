@@ -22,6 +22,7 @@ use tool_dynamic_cohorts\condition;
 use tool_dynamic_cohorts\condition_base;
 use tool_dynamic_cohorts\condition_form;
 use tool_dynamic_cohorts\condition_manager;
+use tool_dynamic_cohorts\fixtures\waiting_lock_factory;
 use tool_dynamic_cohorts\rule;
 use tool_dynamic_cohorts\rule_form;
 use tool_dynamic_cohorts\rule_manager;
@@ -33,6 +34,7 @@ defined('MOODLE_INTERNAL') || die();
 global $CFG;
 require_once($CFG->dirroot . '/cohort/lib.php');
 require_once($CFG->dirroot . '/user/profile/lib.php');
+require_once($CFG->dirroot . '/admin/tool/dynamic_cohorts/tests/fixtures/waiting_lock_factory.php');
 
 /**
  * Conditions written by a user who manages rules in a course category only (stage S3).
@@ -50,6 +52,7 @@ require_once($CFG->dirroot . '/user/profile/lib.php');
 #[CoversClass(rule_access::class)]
 #[CoversClass(condition_form::class)]
 #[CoversClass(rule_form::class)]
+#[CoversClass(rule_manager::class)]
 final class condition_scope_test extends \advanced_testcase {
     /** @var string Namespace of the built-in conditions. */
     private const NS = 'tool_dynamic_cohorts\\local\\tool_dynamic_cohorts\\condition\\';
@@ -1113,5 +1116,153 @@ final class condition_scope_test extends \advanced_testcase {
         }
         $this->assertSame((int) $free->id, (int) rule::get_record(['id' => $this->rule->get('id')])->get('cohortid'));
         $this->assertSame('tool_dynamic_cohorts', $DB->get_field('cohort', 'component', ['id' => $free->id]));
+    }
+
+    /**
+     * Save the rule under its current cohort with a new name, as rule_form would.
+     *
+     * @param string $name The new name.
+     * @param int $cohortid The cohort the form names.
+     * @param int $ruleid The rule, or 0 for a new one.
+     */
+    private function save_named(string $name, int $cohortid, int $ruleid): void {
+        rule_manager::process_form((object) ['id' => $ruleid, 'name' => $name, 'cohortid' => $cohortid,
+            'description' => '', 'bulkprocessing' => 0, 'realtime' => 0,
+            'operator' => rule_manager::CONDITIONS_OPERATOR_AND, 'conditionjson' => '']);
+    }
+
+    /**
+     * A save that waited for the save lock decides again on the rule as it is when it gets the lock.
+     */
+    public function test_a_rule_moved_while_the_save_waits_is_decided_again(): void {
+        global $CFG, $DB;
+
+        $ruleid = (int) $this->rule->get('id');
+        $rulecohort = (int) $this->rule->get('cohortid');
+        $DB->set_field('cohort', 'component', 'tool_dynamic_cohorts', ['id' => $rulecohort]);
+        $CFG->lock_factory = waiting_lock_factory::class;
+        $this->setUser($this->manager);
+
+        // The control: nothing changes while the save waits, and the manager's save goes through.
+        waiting_lock_factory::$before = null;
+        $this->save_named('Renamed', $rulecohort, $ruleid);
+        $this->assertSame('Renamed', $DB->get_field(rule::TABLE, 'name', ['id' => $ruleid]));
+
+        // While the manager's save waits, the administrator points the rule at a cohort of category B.
+        $b = (int) $this->cohorts['b']->id;
+        waiting_lock_factory::$before = function () use ($b): void {
+            $this->setAdminUser();
+            $this->move_rule($b);
+            $this->setUser($this->manager);
+        };
+        try {
+            $this->save_named('Moved back', $rulecohort, $ruleid);
+            $this->fail('A save that waited for the lock acted on a rule moved out of its reach.');
+        } catch (\required_capability_exception $exception) {
+            $this->assertSame('nopermissions', $exception->errorcode);
+        }
+        $this->assertSame($b, (int) $DB->get_field(rule::TABLE, 'cohortid', ['id' => $ruleid]));
+        // As the administrator saved it, not as the waiting save posted it.
+        $this->assertSame('Rule', $DB->get_field(rule::TABLE, 'name', ['id' => $ruleid]));
+        $this->assertSame('tool_dynamic_cohorts', $DB->get_field('cohort', 'component', ['id' => $b]));
+        $this->assertSame('', (string) $DB->get_field('cohort', 'component', ['id' => $rulecohort]));
+    }
+
+    /**
+     * A save that waited for the save lock decides again on the cohort it names, moved meanwhile.
+     */
+    public function test_a_cohort_moved_while_the_save_waits_is_decided_again(): void {
+        global $CFG, $DB;
+
+        $CFG->lock_factory = waiting_lock_factory::class;
+        $this->setUser($this->manager);
+        $generator = $this->getDataGenerator();
+
+        // The control: a new rule on a cohort of category A is saved.
+        waiting_lock_factory::$before = null;
+        $kept = (int) $generator->create_cohort(['contextid' => $this->contexts['a']->id])->id;
+        $this->save_named('Kept', $kept, 0);
+        $this->assertTrue($DB->record_exists(rule::TABLE, ['cohortid' => $kept]));
+
+        // While the manager's save waits, the cohort it names is moved to category B (core's cohort form).
+        $moved = (int) $generator->create_cohort(['contextid' => $this->contexts['a']->id])->id;
+        waiting_lock_factory::$before = function () use ($DB, $moved): void {
+            $DB->set_field('cohort', 'contextid', $this->contexts['b']->id, ['id' => $moved]);
+        };
+        try {
+            $this->save_named('Moved', $moved, 0);
+            $this->fail('A save that waited for the lock claimed a cohort moved out of its reach.');
+        } catch (\required_capability_exception $exception) {
+            $this->assertSame('nopermissions', $exception->errorcode);
+        }
+        $this->assertFalse($DB->record_exists(rule::TABLE, ['cohortid' => $moved]));
+        $this->assertSame('', (string) $DB->get_field('cohort', 'component', ['id' => $moved]));
+    }
+
+    /**
+     * Call a rules service as amd/src/manage_rules.js does.
+     *
+     * @param string $function Service name without the component prefix.
+     * @param array $args Its arguments.
+     * @return array The response.
+     */
+    private function call_service(string $function, array $args): array {
+        $_POST['sesskey'] = sesskey();
+        return \core_external\external_api::call_external_function('tool_dynamic_cohorts_' . $function, $args, true);
+    }
+
+    /**
+     * A toggle that waited for the save lock toggles the rule as it is then, not as it read it.
+     */
+    public function test_a_toggle_that_waited_reads_the_rule_again(): void {
+        global $CFG, $DB;
+
+        $ruleid = (int) $this->rule->get('id');
+        $b = (int) $this->cohorts['b']->id;
+        $CFG->lock_factory = waiting_lock_factory::class;
+        $this->setAdminUser();
+
+        // While the toggle waits, another save points the rule at cohort B.
+        waiting_lock_factory::$before = function () use ($b): void {
+            $this->move_rule($b);
+        };
+        $response = $this->call_service('toggle_rule_status', ['ruleid' => $ruleid]);
+        $this->assertFalse($response['error'], json_encode($response));
+
+        $row = $DB->get_record(rule::TABLE, ['id' => $ruleid]);
+        $this->assertSame(1, (int) $row->enabled);
+        $this->assertSame($b, (int) $row->cohortid);
+        $this->assertSame('tool_dynamic_cohorts', $DB->get_field('cohort', 'component', ['id' => $b]));
+    }
+
+    /**
+     * A deletion that waited for the save lock decides again on the rules as they are then.
+     */
+    public function test_a_delete_that_waited_decides_again(): void {
+        global $CFG, $DB;
+
+        $CFG->lock_factory = waiting_lock_factory::class;
+        $this->setUser($this->manager);
+
+        // The control: the manager deletes a rule of category A.
+        waiting_lock_factory::$before = null;
+        $other = new rule(0, (object) ['name' => 'Other',
+            'cohortid' => $this->getDataGenerator()->create_cohort(['contextid' => $this->contexts['a']->id])->id]);
+        $other->save();
+        $this->assertFalse($this->call_service('delete_rules', ['ruleids' => [$other->get('id')]])['error']);
+        $this->assertFalse($DB->record_exists(rule::TABLE, ['id' => $other->get('id')]));
+
+        // While the deletion waits, the administrator points the rule at a cohort of category B.
+        $ruleid = (int) $this->rule->get('id');
+        $b = (int) $this->cohorts['b']->id;
+        waiting_lock_factory::$before = function () use ($b): void {
+            $this->setAdminUser();
+            $this->move_rule($b);
+            $this->setUser($this->manager);
+        };
+        $response = $this->call_service('delete_rules', ['ruleids' => [$ruleid]]);
+        $this->assertTrue($response['error']);
+        $this->assertSame('nopermissions', $response['exception']->errorcode);
+        $this->assertSame($b, (int) $DB->get_field(rule::TABLE, 'cohortid', ['id' => $ruleid]));
     }
 }

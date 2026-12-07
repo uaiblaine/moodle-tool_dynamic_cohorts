@@ -651,4 +651,22 @@ final class cohort_field_test extends \advanced_testcase {
         $this->setAdminUser();
         $this->assertSame([], $condition->config_form_validate($hiddenconfig));
     }
+
+    /**
+     * A stored field operator PHP reads only in part breaks the condition instead of throwing.
+     */
+    public function test_field_operator_must_be_an_offered_integer(): void {
+        $this->resetAfterTest();
+        $config = fn($operator) => ['cohort_field_operator' => cohort_field::OPERATOR_IS_MEMBER_OF,
+            'cohort_field_field' => 'name', 'name_operator' => $operator, 'name_value' => 'x'];
+
+        // The control: the operator as the form posts it.
+        $offered = (string) condition_base::TEXT_CONTAINS;
+        $this->assertSame([], $this->get_condition()->config_form_validate($config($offered)));
+        $this->assertFalse($this->get_condition($config($offered))->is_broken());
+
+        $this->assertArrayHasKey('fieldgroup', $this->get_condition()->config_form_validate($config($offered . 'abc')));
+        $this->assertTrue($this->get_condition($config($offered . 'abc'))->is_broken());
+        $this->assertTrue($this->get_condition($config(99))->is_broken());
+    }
 }
