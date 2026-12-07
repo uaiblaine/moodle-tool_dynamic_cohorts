@@ -71,11 +71,7 @@ class condition_form extends external_api {
         self::validate_context($context);
         rule_access::require_manage($context);
 
-        $ajaxdata = [];
-        if (!empty($params['jsonformdata'])) {
-            $serialiseddata = json_decode($params['jsonformdata']);
-            parse_str($serialiseddata, $ajaxdata);
-        }
+        $ajaxdata = condition_manager::decode_form_data($params['jsonformdata']);
 
         $customdata = ['classname' => $classname, 'scope' => rule_access::condition_scope($context)];
         $mform = new form(null, $customdata, 'post', '', null, true, $ajaxdata);
@@ -85,7 +81,11 @@ class condition_form extends external_api {
 
         $formdata = $mform->get_data();
 
-        $condition = condition_base::get_instance((int)$formdata->id, (object)['classname' => $classname]);
+        /* A preview of the posted form, never of a stored row: the id is only echoed back for the
+           client to keep. Loading it would answer whether any condition id exists and, through its
+           rule, whether another rule's state breaks it. The save decides on the id
+           ({@see condition_manager::process_form()} refuses one of another rule). */
+        $condition = condition_base::get_instance(0, (object)['classname' => $classname]);
         $condition->set_config_data($condition::retrieve_config_data($formdata));
         // The description is shown before the save records the scope; it describes what the save will store.
         $condition->set_scope($customdata['scope']);

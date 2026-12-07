@@ -24,6 +24,7 @@
 
 use core_reportbuilder\system_report_factory;
 use tool_dynamic_cohorts\condition_form;
+use tool_dynamic_cohorts\condition_manager;
 use tool_dynamic_cohorts\local\rule_access;
 use tool_dynamic_cohorts\local\rules_page;
 use tool_dynamic_cohorts\rule;
@@ -53,23 +54,24 @@ function tool_dynamic_cohorts_output_fragment_condition_form(array $args): strin
 
     $classname = clean_param($args->classname, PARAM_RAW);
 
-    $ajaxdata = [];
-    if (!empty($args->jsonformdata)) {
-        $serialiseddata = json_decode($args->jsonformdata);
-        parse_str($serialiseddata, $ajaxdata);
-    }
+    $ajaxdata = condition_manager::decode_form_data((string) ($args->jsonformdata ?? ''));
 
     $customdata = ['classname' => $classname, 'scope' => rule_access::condition_scope($context)];
     $mform = new condition_form(null, $customdata, 'post', '', null, true, $ajaxdata);
 
     unset($ajaxdata['classname']);
 
+    /* The condition being edited, as amd/src/condition_form.js keeps it: an object whose configdata
+       is the JSON of the condition's config, or an empty string for a new condition. */
     if (!empty($args->defaults)) {
-        $data = json_decode($args->defaults, true);
+        $data = json_decode((string) $args->defaults, true);
         if (!empty($data)) {
-            $confifdata = json_decode($data['configdata']);
-            $data = $data + (array)$confifdata;
-            $mform->set_data($data);
+            // A config with no fields is stored as '[]', so a JSON list passes as well as an object.
+            $configdata = is_array($data) && is_string($data['configdata'] ?? null) ? json_decode($data['configdata']) : null;
+            if (!is_object($configdata) && !is_array($configdata)) {
+                throw new moodle_exception('invaliddata');
+            }
+            $mform->set_data($data + (array) $configdata);
         }
     }
 

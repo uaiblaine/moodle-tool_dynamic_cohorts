@@ -157,7 +157,7 @@ final class rule_test extends \advanced_testcase {
         $this->assertFalse($rule->is_broken());
         $this->assertTrue($rule->is_enabled());
 
-        $rule->mark_broken();
+        $rule->mark_broken(rule::BROKEN_CONDITION);
         $this->assertTrue($rule->is_broken());
         $this->assertFalse($rule->is_enabled());
 

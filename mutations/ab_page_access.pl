@@ -1,2 +1,2 @@
 # AB: drop the page's access check.
-s{\n        rule_access::require_manage\(\$context\);\n\n        return \$context;\n}{\n        return \$context;\n}s;
+s{\n        require_login\(\);\n        rule_access::require_manage\(\$context\);\n}{\n        require_login();\n}s;

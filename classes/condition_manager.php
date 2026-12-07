@@ -113,6 +113,31 @@ class condition_manager {
     }
 
     /**
+     * The condition form a client serialised, decoded into its fields.
+     *
+     * amd/src/condition_form.js posts the form's serialize() string, JSON-encoded, to the condition
+     * form fragment and to {@see external\condition_form::submit()}; both doors read it here.
+     *
+     * @param string $json The JSON-encoded query string; empty for no data.
+     * @return array The form's fields.
+     * @throws moodle_exception When it does not decode to a string.
+     */
+    public static function decode_form_data(string $json): array {
+        $fields = [];
+        if ($json === '') {
+            return $fields;
+        }
+
+        $serialised = json_decode($json);
+        if (!is_string($serialised)) {
+            throw new moodle_exception('invaliddata');
+        }
+        parse_str($serialised, $fields);
+
+        return $fields;
+    }
+
+    /**
      * Class names of the conditions a category-level user may use.
      *
      * Those that scope their referents (condition_base::supports_category_scope()) and that the
@@ -292,6 +317,9 @@ class condition_manager {
         if (!array_key_exists($classname, self::get_all_conditions(false))) {
             throw new moodle_exception('Invalid rule data. Unknown condition: ' . $classname);
         }
+        /* Stored as validated, the way get_class() names it: the real-time finder
+           ({@see rule_manager::get_rules_with_condition()}) compares the column with get_class(). */
+        $condition->set('classname', $classname);
 
         $instance = condition_base::get_instance(0, $condition->to_record());
 

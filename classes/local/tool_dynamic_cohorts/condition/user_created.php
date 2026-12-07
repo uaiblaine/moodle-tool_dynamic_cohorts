@@ -34,6 +34,15 @@ class user_created extends user_last_login {
     }
 
     /**
+     * None: core's hiddenuserfields offers no setting for the creation date.
+     *
+     * @return string|null
+     */
+    protected function hideable_field(): ?string {
+        return null;
+    }
+
+    /**
      * Gets a list of operators.
      *
      * @return array A list of operators.
