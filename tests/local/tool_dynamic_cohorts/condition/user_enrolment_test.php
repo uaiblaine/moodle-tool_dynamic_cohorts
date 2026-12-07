@@ -588,4 +588,20 @@ final class user_enrolment_test extends \advanced_testcase {
             'core\event\user_enrolment_deleted',
         ], $this->get_condition()->get_events());
     }
+
+    /**
+     * An operator the form does not offer is refused on save and breaks a stored condition.
+     */
+    public function test_unknown_operator(): void {
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        $config = fn($operator) => ['operator' => $operator, 'courseid' => $course->id, 'enrolmethod' => '', 'roleid' => 0];
+
+        $condition = $this->get_condition();
+        $this->assertArrayHasKey('operator', $condition->config_form_validate($config(5)));
+        $this->assertArrayHasKey('operator', $condition->config_form_validate($config('1x')));
+        $this->assertSame([], $condition->config_form_validate($config(user_enrolment::OPERATOR_NOT_ENROLLED)));
+        $this->assertTrue($this->get_condition($config(5))->is_broken());
+        $this->assertFalse($this->get_condition($config(user_enrolment::OPERATOR_NOT_ENROLLED))->is_broken());
+    }
 }

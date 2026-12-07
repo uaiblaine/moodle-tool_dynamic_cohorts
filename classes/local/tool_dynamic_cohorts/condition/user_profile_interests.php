@@ -33,6 +33,11 @@ class user_profile_interests extends condition_base {
     use fields_trait;
 
     /**
+     * Tags one condition may name: bounds the IN list and the description.
+     */
+    public const MAX_TAGS = 50;
+
+    /**
      * Gets a list of comparison operators for tag fields.
      *
      * @return array A list of operators.
@@ -109,12 +114,29 @@ class user_profile_interests extends condition_base {
     public function config_form_validate(array $data): array {
         $errors = [];
 
-        if (empty($data['tags'])) {
+        /* The save takes the config data from the JSON the client wrote: every element must be a
+           tag id ("12<img>" is not tag 12), the list is bounded, and the operator is one the form offers. */
+        $ids = self::positive_ids($data['tags'] ?? null);
+        if (empty($ids)) {
             $errors['tags'] = get_string('required');
-            return $errors;
+        } else if (count(array_unique($ids)) > self::MAX_TAGS) {
+            $errors['tags'] = get_string('tags_max', 'tool_dynamic_cohorts', self::MAX_TAGS);
+        }
+
+        if (!self::is_offered_int($data['tags_operator'] ?? null, $this->get_tag_operators())) {
+            $errors['tags_operator'] = get_string('required');
         }
 
         return $errors;
+    }
+
+    /**
+     * Configured tag ids; none when the stored value is not a list of ids (is_broken()).
+     *
+     * @return int[]
+     */
+    protected function get_configured_tags(): array {
+        return self::positive_ids($this->get_config_data()['tags'] ?? null) ?? [];
     }
 
     /**
@@ -126,18 +148,19 @@ class user_profile_interests extends condition_base {
         $data = $this->get_config_data();
         $tags = $this->get_tags();
         $badges = [];
-        foreach ($data['tags'] as $id) {
+        foreach ($this->get_configured_tags() as $id) {
             /* get_tags() only lists tags that still have at least one user instance, so a
                tag stops appearing there as soon as the last user carrying it is untagged —
                while the id stays in this condition's stored config. Reading $tags[$id]
                straight was an undefined array key then: a PHP warning (which PHPUnit fails
                the build over, --fail-on-warning) and a blank badge on screen. The sibling
                cohort_membership condition already falls back to the raw id here. */
-            $label = $tags[$id] ?? get_string('missingtag', 'tool_dynamic_cohorts', $id);
+            // Both spellings escaped: html_writer::tag() does not escape, and the badge lands in {{{description}}}.
+            $label = $tags[$id] ?? get_string('missingtag', 'tool_dynamic_cohorts', s((string) $id));
             $badges[] = html_writer::tag('span', $label, ['class' => 'badge bg-secondary text-dark']);
         }
 
-        return (int) $data['tags_operator'] === self::TEXT_CONTAINS
+        return self::int_value($data['tags_operator'] ?? null) === self::TEXT_CONTAINS
             ? get_string('condition:user_profile_interests_description', 'tool_dynamic_cohorts', implode(' ', $badges))
             : get_string('condition:user_profile_interests_description_not', 'tool_dynamic_cohorts', implode(' ', $badges));
     }
@@ -151,16 +174,23 @@ class user_profile_interests extends condition_base {
         global $DB;
 
         $data = $this->get_config_data();
+        $tags = $this->get_configured_tags();
+        // Matches nobody rather than everyone: "does not contain" over no valid tag would be every user.
+        if (empty($tags) || $this->is_broken()) {
+            return new condition_sql('', '1=0', []);
+        }
+
         // A TABLE alias: $inner names the derived table in the join, not a bound parameter.
         $inner = condition_sql::generate_table_alias();
-        [$insql, $params] = $DB->get_in_or_equal($data['tags'], SQL_PARAMS_NAMED, condition_sql::generate_param_alias());
+        [$insql, $params] = $DB->get_in_or_equal($tags, SQL_PARAMS_NAMED, condition_sql::generate_param_alias());
 
         $join = "LEFT JOIN (SELECT ti.id, ti.itemid
                       FROM {tag_instance} ti
                      WHERE ti.component = 'core' AND ti.itemtype = 'user'
                            AND ti.tagid $insql) $inner ON u.id = $inner.itemid";
 
-        $where = (int) $data['tags_operator'] === self::TEXT_CONTAINS ? "$inner.itemid IS NOT NULL" : "$inner.itemid IS NULL";
+        $contains = self::int_value($data['tags_operator'] ?? null) === self::TEXT_CONTAINS;
+        $where = $contains ? "$inner.itemid IS NOT NULL" : "$inner.itemid IS NULL";
 
         $result = new condition_sql($join, $where, $params);
 
@@ -191,7 +221,9 @@ class user_profile_interests extends condition_base {
             return false;
         }
 
-        return empty($data['tags']) || !in_array($data['tags_operator'], array_keys($this->get_tag_operators()));
+        // Not a list of tag ids, or a missing or unknown operator: get_sql() cannot read it.
+        return empty(self::positive_ids($data['tags'] ?? null))
+            || !self::is_offered_int($data['tags_operator'] ?? null, $this->get_tag_operators());
     }
 
     /**

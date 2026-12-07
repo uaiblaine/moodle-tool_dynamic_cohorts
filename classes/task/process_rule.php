@@ -17,6 +17,7 @@
 namespace tool_dynamic_cohorts\task;
 
 use core\task\adhoc_task;
+use tool_dynamic_cohorts\local\membership_write_guard;
 use tool_dynamic_cohorts\rule_manager;
 use tool_dynamic_cohorts\rule;
 
@@ -61,6 +62,11 @@ class process_rule extends adhoc_task {
             mtrace("Processing dynamic cohort rules: rule with ID {$ruleid} is not found.");
             return;
         }
+
+        /* A task is where the per-process count of membership writes starts again: one cron process
+           runs many of these, and the processing of a rule, with every event its writes raise, ends
+           inside this call. Never inside an event dispatch, where it would let a loop run on. */
+        membership_write_guard::reset();
 
         mtrace("Processing dynamic cohort rules: processing rule with id {$ruleid}");
         rule_manager::process_rule($rule);

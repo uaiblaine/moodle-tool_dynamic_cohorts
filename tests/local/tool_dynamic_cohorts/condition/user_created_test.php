@@ -209,7 +209,7 @@ final class user_created_test extends \advanced_testcase {
         $condition = $this->get_condition([
             'operator' => user_last_login::OPERATOR_IN_LAST,
             'period_value' => 1,
-            'period_type' => 'day',
+            'period_type' => 'days',
         ]);
         $result = $condition->get_sql();
         $sql = "SELECT u.id FROM {user} u {$result->get_join()} WHERE {$result->get_where()}";

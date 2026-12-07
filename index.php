@@ -49,7 +49,8 @@ $globalrealtime = get_config('tool_dynamic_cohorts', 'realtime');
 $hasbroken = false;
 $hasrealtime = false;
 
-foreach (rules_page::rules_in($context) as $rule) {
+// Only the rules the report below lists: those its user may manage.
+foreach (rules_page::rules_managed_in($context) as $rule) {
     $hasbroken = $hasbroken || $rule->is_broken();
     $hasrealtime = $hasrealtime || ($rule->is_realtime() && !$globalrealtime);
 
