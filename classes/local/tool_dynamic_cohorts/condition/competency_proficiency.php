@@ -125,6 +125,13 @@ class competency_proficiency extends condition_base {
     public function config_form_validate(array $data): array {
         global $DB;
 
+        /* A new or changed condition needs the subsystem: with competencies disabled core offers
+           none of its pages, and the condition is not offered either (check_broken()). A condition
+           already stored keeps evaluating; only writing one is refused. */
+        if (!get_config('core_competency', 'enabled')) {
+            return ['competencyids' => get_string('competenciesarenotenabled', 'core_competency')];
+        }
+
         $errors = [];
 
         $ids = self::clean_ids($data['competencyids'] ?? []);

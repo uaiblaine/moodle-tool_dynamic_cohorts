@@ -246,7 +246,7 @@ final class user_last_login_test extends \advanced_testcase {
         $condition = $this->get_condition([
             'operator' => user_last_login::OPERATOR_IN_LAST,
             'period_value' => 1,
-            'period_type' => 'day',
+            'period_type' => 'days',
         ]);
         $result = $condition->get_sql();
         $sql = "SELECT u.id FROM {user} u {$result->get_join()} WHERE {$result->get_where()}";
@@ -295,5 +295,95 @@ final class user_last_login_test extends \advanced_testcase {
         $this->assertEquals([
             '\core\event\user_loggedin',
         ], $this->get_condition()->get_events());
+    }
+
+    /**
+     * The period is a whole number from 1 to MAX_PERIOD_VALUE, of a type the form offers.
+     */
+    public function test_period_bounds(): void {
+        $condition = $this->get_condition();
+        $data = fn($value, string $type = 'days') => ['operator' => user_last_login::OPERATOR_IN_LAST,
+            'period_value' => $value, 'period_type' => $type];
+
+        foreach (['12abc', 0, -1, user_last_login::MAX_PERIOD_VALUE + 1, '1.5', null] as $value) {
+            $this->assertArrayHasKey('period', $condition->config_form_validate($data($value)), var_export($value, true));
+        }
+        foreach ([1, '1', user_last_login::MAX_PERIOD_VALUE] as $value) {
+            $this->assertSame([], $condition->config_form_validate($data($value)), var_export($value, true));
+        }
+
+        // Stored: out of bounds, not a number, or an unknown type breaks the condition.
+        $this->assertTrue($this->get_condition($data(user_last_login::MAX_PERIOD_VALUE + 1))->is_broken());
+        $this->assertTrue($this->get_condition($data('12abc'))->is_broken());
+        $this->assertTrue($this->get_condition($data(1, 'fortnights'))->is_broken());
+        $this->assertFalse($this->get_condition($data(user_last_login::MAX_PERIOD_VALUE))->is_broken());
+    }
+
+    /**
+     * An operator the form does not offer breaks a stored condition; before and after need a date.
+     */
+    public function test_operator_and_time(): void {
+        $condition = $this->get_condition();
+
+        $this->assertTrue($this->get_condition(['operator' => 99])->is_broken());
+        $this->assertTrue($this->get_condition(['operator' => '1abc'])->is_broken());
+        $this->assertFalse($this->get_condition(['operator' => user_last_login::OPERATOR_EVER])->is_broken());
+
+        $before = ['operator' => user_last_login::OPERATOR_BEFORE];
+        $this->assertArrayHasKey('time', $condition->config_form_validate($before + ['time' => 'x']));
+        $this->assertArrayHasKey('time', $condition->config_form_validate($before));
+        $this->assertSame([], $condition->config_form_validate($before + ['time' => time()]));
+    }
+
+    /**
+     * A site that hides the last access shows it only to holders of viewhiddendetails for the whole site.
+     */
+    public function test_hidden_last_access_in_a_category(): void {
+        global $CFG;
+
+        $this->resetAfterTest();
+        $generator = $this->getDataGenerator();
+        $category = \core\context\coursecat::instance($generator->create_category()->id);
+        $manager = $generator->create_user();
+        $roleid = $generator->create_role();
+        assign_capability('tool/dynamic_cohorts:manage', CAP_ALLOW, $roleid, $category->id);
+        role_assign($roleid, $manager->id, $category->id);
+        $this->setUser($manager);
+
+        $condition = $this->get_condition(['operator' => user_last_login::OPERATOR_EVER]);
+        $condition->set_scope($category);
+
+        // The control: the site does not hide it.
+        $CFG->hiddenuserfields = '';
+        $this->assertTrue($condition->scoped_user_may_use());
+        $this->assertSame([], $condition->validate_scope());
+
+        $CFG->hiddenuserfields = 'lastaccess';
+        $this->assertFalse($condition->scoped_user_may_use());
+        $this->assertArrayHasKey('operator', $condition->validate_scope());
+        try {
+            new \tool_dynamic_cohorts\condition_form(null, ['classname' => user_last_login::class, 'scope' => $category]);
+            $this->fail('The modal was built for a hidden last access.');
+        } catch (\moodle_exception $exception) {
+            $this->assertSame('conditionnotincategory', $exception->errorcode);
+        }
+
+        // No setting hides the creation date.
+        $created = condition_base::get_instance(0, (object) ['classname' => user_created::class]);
+        $created->set_config_data(['operator' => user_last_login::OPERATOR_IN_LAST, 'period_value' => 1, 'period_type' => 'days']);
+        $created->set_scope($category);
+        $this->assertSame([], $created->validate_scope());
+
+        // Unscoped (an administrator's rule) nothing is asked.
+        $condition->set_scope(null);
+        $this->assertSame([], $condition->validate_scope());
+
+        // Holding viewhiddendetails for the whole site.
+        $sysrole = $generator->create_role();
+        assign_capability('moodle/user:viewhiddendetails', CAP_ALLOW, $sysrole, SYSCONTEXTID);
+        role_assign($sysrole, $manager->id, SYSCONTEXTID);
+        $condition->set_scope($category);
+        $this->assertTrue($condition->scoped_user_may_use());
+        $this->assertSame([], $condition->validate_scope());
     }
 }

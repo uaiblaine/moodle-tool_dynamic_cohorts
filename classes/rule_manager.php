@@ -20,7 +20,9 @@ use cache;
 use core\event\cohort_member_added;
 use core\event\cohort_member_removed;
 use moodle_exception;
+use tool_dynamic_cohorts\local\membership_write_guard;
 use tool_dynamic_cohorts\local\rule_access;
+use tool_dynamic_cohorts\local\rule_graph;
 use tool_dynamic_cohorts\event\matching_failed;
 use tool_dynamic_cohorts\event\rule_created;
 use tool_dynamic_cohorts\event\rule_deleted;
@@ -52,6 +54,16 @@ class rule_manager {
      * Conditions logical operator OR.
      */
     const CONDITIONS_OPERATOR_OR = 1;
+
+    /**
+     * Seconds a save waits for another rule save to finish before it is refused.
+     */
+    const SAVE_LOCK_TIMEOUT = 5;
+
+    /**
+     * Resource name of the lock every rule save takes ({@see self::process_form()}).
+     */
+    const SAVE_LOCK_KEY = 'rulesave';
 
     /*
        build_edit_url() and build_delete_url() used to live here. They returned URLs to
@@ -107,16 +119,19 @@ class rule_manager {
      * @param \stdClass $formdata Data received from rule_form.
      * @return rule Rule instance.
      * @throws \required_capability_exception When the user may not manage a cohort the save touches.
+     * @throws moodle_exception When the data is invalid, another save of the cohort is running, or the
+     *     rule's cohort membership conditions would close a loop through other rules; nothing is written then.
      */
     public static function process_form(\stdClass $formdata): rule {
-        global $DB;
+        $storedrule = null;
 
         /* Decided on the cohorts the save touches, not on the page the form came from: the cohort
            the rule fills now, when editing (moving a rule off a cohort changes that cohort too),
            and the cohort it is being pointed at. Before the validation below, so a rule or cohort
            id that does not exist is decided in the system context instead of being reported. */
         if (!empty($formdata->id)) {
-            rule_access::require_manage(rule_access::context_for(rule::get_record(['id' => (int) $formdata->id]) ?: null));
+            $storedrule = rule::get_record(['id' => (int) $formdata->id]) ?: null;
+            rule_access::require_manage(rule_access::context_for($storedrule));
         }
         rule_access::require_manage(rule_access::context_for_cohort((int) ($formdata->cohortid ?? 0)));
 
@@ -132,6 +147,52 @@ class rule_manager {
             'operator' => $formdata->operator,
             'realtime' => $formdata->realtime,
         ];
+
+        /* One rule save at a time on the site, decided before the transaction. Two checks below read
+           other rules' committed rows and act on them: cohort_manager::manage_cohort()'s "already
+           managed" check ({tool_dynamic_cohorts}.cohortid has no unique key) and the loop check
+           (rule_graph), whose two halves can be saved at once on two different cohorts. A lock per
+           cohort would serialise only the first. Saves are rare and short, so one site-wide lock
+           costs nothing. It is released after the commit (finally below); called inside an outer
+           transaction, it would be released before that one commits, which no caller does. */
+        $lock = self::get_save_lock();
+
+        try {
+            $targets = rule_graph::submitted_targets($formdata, $storedrule);
+            if (rule_graph::closes_cycle((int) ($formdata->id ?? 0), (int) $formdata->cohortid, $targets)) {
+                throw new moodle_exception('rulecycle', 'tool_dynamic_cohorts');
+            }
+
+            return self::save_form($formdata, $ruledata);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Take the lock that serialises every rule save on the site.
+     *
+     * @return \core\lock\lock
+     * @throws moodle_exception When another save holds it past the timeout; nothing is written then.
+     */
+    private static function get_save_lock(): \core\lock\lock {
+        $factory = \core\lock\lock_config::get_lock_factory('tool_dynamic_cohorts');
+        $lock = $factory->get_lock(self::SAVE_LOCK_KEY, self::SAVE_LOCK_TIMEOUT);
+        if (!$lock) {
+            throw new moodle_exception('cohortbusy', 'tool_dynamic_cohorts');
+        }
+        return $lock;
+    }
+
+    /**
+     * Write a validated rule save, in one transaction; called under the cohort's save lock.
+     *
+     * @param \stdClass $formdata Data received from rule_form, validated.
+     * @param \stdClass $ruledata The rule's stored fields, built from it.
+     * @return rule Rule instance.
+     */
+    private static function save_form(\stdClass $formdata, \stdClass $ruledata): rule {
+        global $DB;
 
         $oldcohortid = 0;
 
@@ -158,7 +219,7 @@ class rule_manager {
             condition_manager::process_form($rule, $formdata);
 
             if ($rule->is_broken(true)) {
-                $rule->mark_broken();
+                $rule->mark_broken(rule::BROKEN_CONDITION);
             } else {
                 $rule->mark_unbroken();
             }
@@ -248,7 +309,7 @@ class rule_manager {
             $sqldata = condition_manager::build_sql_data($conditions, $rule->get('operator'), $userid);
         } catch (\Throwable $exception) {
             self::trigger_matching_failed_event($rule, $exception->getMessage());
-            $rule->mark_broken();
+            $rule->mark_broken(rule::BROKEN_MATCHING_FAILED);
             $matchinguserscache->set($rule->get('id'), 0);
 
             return [];
@@ -262,7 +323,7 @@ class rule_manager {
             return $users;
         } catch (\Exception $exception) {
             self::trigger_matching_failed_event($rule, $exception->getMessage());
-            $rule->mark_broken();
+            $rule->mark_broken(rule::BROKEN_MATCHING_FAILED);
             $matchinguserscache->set($rule->get('id'), 0);
 
             return [];
@@ -299,7 +360,7 @@ class rule_manager {
             $sqldata = condition_manager::build_sql_data($conditions, $rule->get('operator'));
         } catch (\Throwable $exception) {
             self::trigger_matching_failed_event($rule, $exception->getMessage());
-            $rule->mark_broken();
+            $rule->mark_broken(rule::BROKEN_MATCHING_FAILED);
 
             $matchinguserscache->set($rule->get('id'), 0);
             return 0;
@@ -312,7 +373,7 @@ class rule_manager {
             return $result->cnt;
         } catch (\Exception $exception) {
             self::trigger_matching_failed_event($rule, $exception->getMessage());
-            $rule->mark_broken();
+            $rule->mark_broken(rule::BROKEN_MATCHING_FAILED);
 
             $matchinguserscache->set($rule->get('id'), 0);
             return 0;
@@ -349,7 +410,7 @@ class rule_manager {
         }
 
         if ($rule->is_broken(true)) {
-            $rule->mark_broken();
+            $rule->mark_broken(rule::BROKEN_CONDITION);
             return;
         }
 
@@ -357,7 +418,7 @@ class rule_manager {
 
         $cohort = $DB->get_record('cohort', ['id' => $cohortid]);
         if (!$cohort) {
-            $rule->mark_broken();
+            $rule->mark_broken(rule::BROKEN_MISSING_COHORT);
             return;
         }
 
@@ -383,6 +444,10 @@ class rule_manager {
             foreach (array_chunk($userstoadd, self::BULK_PROCESSING_SIZE) as $chunk) {
                 $records = [];
                 foreach ($chunk as $user) {
+                    // Claimed before the chunk is written; the replay below writes the same rows.
+                    if (!self::claim_membership_write($rule, (int) $user->id)) {
+                        return;
+                    }
                     $record = new \stdClass();
                     $record->userid = $user->id;
                     $record->cohortid = $cohortid;
@@ -421,6 +486,11 @@ class rule_manager {
 
             foreach (array_chunk($userstodelete, self::BULK_PROCESSING_SIZE) as $chunk) {
                 $userids = array_column($chunk, 'userid');
+                foreach ($userids as $removeduserid) {
+                    if (!self::claim_membership_write($rule, (int) $removeduserid)) {
+                        return;
+                    }
+                }
                 [$insql, $inparams] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
                 $sql = "userid $insql AND cohortid = :cohort";
                 $inparams['cohort'] = $cohortid;
@@ -434,13 +504,47 @@ class rule_manager {
             }
         } else {
             foreach ($userstoadd as $user) {
+                if (!self::claim_membership_write($rule, (int) $user->id)) {
+                    return;
+                }
                 cohort_add_member($cohortid, $user->id);
             }
 
             foreach ($userstodelete as $user) {
+                if (!self::claim_membership_write($rule, (int) $user->userid)) {
+                    return;
+                }
                 cohort_remove_member($cohortid, $user->userid);
             }
         }
+    }
+
+    /**
+     * Claim one membership write of a rule for a user, or stop the rule.
+     *
+     * Every write process_rule() makes asks here first ({@see membership_write_guard}). The first
+     * refusal for a rule in a process reports the failure and marks the rule broken, which alerts
+     * its managers; later refusals stay quiet. A refused write is not made, and nothing after it.
+     *
+     * @param rule $rule The rule writing.
+     * @param int $userid The user whose membership it writes.
+     * @return bool Whether the write may be made.
+     */
+    private static function claim_membership_write(rule $rule, int $userid): bool {
+        $ruleid = (int) $rule->get('id');
+        if (membership_write_guard::allow($ruleid, $userid)) {
+            return true;
+        }
+
+        if (membership_write_guard::stop($ruleid)) {
+            self::trigger_matching_failed_event($rule, get_string('membershiploop', 'tool_dynamic_cohorts', (object) [
+                'limit' => membership_write_guard::LIMIT,
+                'userid' => $userid,
+            ]));
+            $rule->mark_broken(rule::BROKEN_CYCLE);
+        }
+
+        return false;
     }
 
     /**

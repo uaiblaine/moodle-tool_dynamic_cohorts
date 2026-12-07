@@ -139,6 +139,11 @@ class user_enrolment extends condition_base {
             $errors['courseid'] = get_string('required');
         }
 
+        // The save takes the config data from the JSON the client wrote: an operator the form offers.
+        if (!self::is_offered_int($data['operator'] ?? self::OPERATOR_ENROLLED, $this->get_operators())) {
+            $errors['operator'] = get_string('required');
+        }
+
         return $errors;
     }
 
@@ -178,7 +183,8 @@ class user_enrolment extends condition_base {
      * @return int
      */
     protected function get_operator_value(): int {
-        return $this->get_config_data()['operator'] ?? self::OPERATOR_ENROLLED;
+        // An operator that is not an integer reads as none of them (-1), which is_broken() refuses.
+        return self::int_value($this->get_config_data()['operator'] ?? self::OPERATOR_ENROLLED) ?? -1;
     }
 
     /**
@@ -346,6 +352,11 @@ class user_enrolment extends condition_base {
         global $DB;
 
         if ($this->get_config_data()) {
+            // An operator the form does not offer: get_sql() would read it as "not enrolled".
+            if (!array_key_exists($this->get_operator_value(), $this->get_operators())) {
+                return true;
+            }
+
             // Check role exists.
             if (!array_key_exists($this->get_roleid_value(), $this->get_roles())) {
                 return true;

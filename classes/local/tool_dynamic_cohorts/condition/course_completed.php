@@ -105,6 +105,12 @@ class course_completed extends condition_base {
             return $errors;
         }
 
+        /* The save takes the config data from the JSON the client wrote. Only a posted operator is
+           read: course_not_completed inherits this method and its form has none. */
+        if (array_key_exists('operator', $data) && !self::is_offered_int($data['operator'], $this->get_operators())) {
+            $errors['operator'] = get_string('required');
+        }
+
         return $errors;
     }
 
@@ -153,7 +159,8 @@ class course_completed extends condition_base {
      * @return int
      */
     protected function get_operator_value(): int {
-        return $this->get_config_data()['operator'] ?? self::OPERATOR_ANY;
+        // An operator that is not an integer reads as none of them (-1), which is_broken() refuses.
+        return self::int_value($this->get_config_data()['operator'] ?? self::OPERATOR_ANY) ?? -1;
     }
 
     /**
@@ -301,6 +308,11 @@ class course_completed extends condition_base {
         global $DB;
 
         if ($this->get_config_data()) {
+            // An operator the form does not offer: get_sql() would read it as "any date".
+            if (!array_key_exists($this->get_operator_value(), $this->get_operators())) {
+                return true;
+            }
+
             // Check course exists.
             if (!$course = $DB->get_record('course', ['id' => $this->get_courseid_value()])) {
                 return true;
