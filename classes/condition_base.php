@@ -617,6 +617,19 @@ abstract class condition_base {
     }
 
     /**
+     * How many values a posted list holds, repeats included: the posted list is what is stored.
+     *
+     * A cap on a list of ids counts this, not the ids left after cleaning, or one id repeated
+     * past the cap is stored as posted.
+     *
+     * @param mixed $value A posted list or a single value.
+     * @return int
+     */
+    protected static function posted_count($value): int {
+        return is_array($value) ? count($value) : 1;
+    }
+
+    /**
      * An integer read from config data, or null when the value is not one.
      *
      * Accepts an integer or a string of its digits, as a select element posts it; nothing else,

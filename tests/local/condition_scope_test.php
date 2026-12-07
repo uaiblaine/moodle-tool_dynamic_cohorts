@@ -285,13 +285,17 @@ final class condition_scope_test extends \advanced_testcase {
         $base = ['id' => $this->rule->get('id'), 'name' => 'Renamed', 'cohortid' => $this->rule->get('cohortid'),
             'description' => '', 'bulkprocessing' => 0, 'realtime' => 0, 'operator' => rule_manager::CONDITIONS_OPERATOR_AND];
 
-        // Conditions untouched, only the rule's fields.
+        // Conditions untouched, only the rule's fields. Refused before the save begins: no event of
+        // a write that is then rolled back (the '*' observer would have run on it).
+        $sink = $this->redirectEvents();
         try {
             rule_manager::process_form((object) ($base + ['conditionjson' => '']));
             $this->fail('A stored out-of-scope condition was kept by a category manager.');
         } catch (\moodle_exception $exception) {
             $this->assertSame('conditionoutofscope', $exception->errorcode);
         }
+        $this->assertSame([], $sink->get_events());
+        $sink->close();
 
         // Conditions sent back unchanged.
         $unchanged = json_encode([['id' => (int) $stored->get('id'), 'classname' => $stored->get('classname'),
@@ -1038,5 +1042,76 @@ final class condition_scope_test extends \advanced_testcase {
         // The control: an empty value for "contains" is still refused.
         $form = new condition_form(null, $customdata, 'post', '', null, true, $submitted(''));
         $this->assertFalse($form->is_validated());
+    }
+
+    /**
+     * A cohort outside the category is refused as such, before the loop check can answer about it.
+     */
+    public function test_out_of_scope_cohort_is_refused_before_the_loop_check(): void {
+        $rulecohort = (int) $this->rule->get('cohortid');
+        // Rules on cohort B and on cohort A1, each reading the cohort the manager's rule fills.
+        foreach (['b', 'a1'] as $key) {
+            $other = new rule(0, (object) ['name' => 'Reads back ' . $key, 'cohortid' => $this->cohorts[$key]->id]);
+            $other->save();
+            (new condition(0, (object) [
+                'ruleid' => $other->get('id'),
+                'classname' => self::NS . 'cohort_membership',
+                'sortorder' => 0,
+                'configdata' => json_encode([
+                    'cohort_membership_operator' => 1,
+                    'cohort_membership_value' => [(string) $rulecohort],
+                ]),
+            ]))->save();
+        }
+
+        $this->setUser($this->manager);
+        $refusal = function (string $key): string {
+            try {
+                $this->save_with('cohort_membership', [
+                    'cohort_membership_operator' => 1,
+                    'cohort_membership_value' => [(string) $this->cohorts[$key]->id],
+                ]);
+                return '';
+            } catch (\moodle_exception $exception) {
+                return $exception->errorcode;
+            }
+        };
+
+        // Reading B would close a loop too, but B is not the manager's to name.
+        $this->assertSame('conditionoutofscope', $refusal('b'));
+        // The control: the same loop through a cohort of the manager's subtree is reported as a loop.
+        $this->assertSame('rulecycle', $refusal('a1'));
+        $this->assertSame([], $this->rule->get_condition_records());
+    }
+
+    /**
+     * A refusal raised inside the save's transaction leaves every row as it was.
+     */
+    public function test_a_move_onto_a_managed_cohort_writes_nothing(): void {
+        global $DB;
+
+        $this->setAdminUser();
+        $oldcohort = (int) $this->rule->get('cohortid');
+        $DB->set_field('cohort', 'component', 'tool_dynamic_cohorts', ['id' => $oldcohort]);
+        // Another rule already fills cohort A1: cohort_manager::manage_cohort() refuses it, after
+        // the save has updated this rule and released its old cohort.
+        $taken = $this->cohorts['a1'];
+        (new rule(0, (object) ['name' => 'Taken', 'cohortid' => $taken->id]))->save();
+        $DB->set_field('cohort', 'component', 'tool_dynamic_cohorts', ['id' => $taken->id]);
+
+        // The control: a move onto a free cohort is saved and releases the old one.
+        $free = $this->getDataGenerator()->create_cohort(['contextid' => $this->contexts['a']->id]);
+        $this->move_rule((int) $free->id);
+        $this->assertSame((int) $free->id, (int) $this->rule->get('cohortid'));
+        $this->assertSame('', $DB->get_field('cohort', 'component', ['id' => $oldcohort]));
+
+        try {
+            $this->move_rule((int) $taken->id);
+            $this->fail('A rule was moved onto a cohort another rule fills.');
+        } catch (\moodle_exception $exception) {
+            $this->assertStringContainsString('already managed', $exception->getMessage());
+        }
+        $this->assertSame((int) $free->id, (int) rule::get_record(['id' => $this->rule->get('id')])->get('cohortid'));
+        $this->assertSame('tool_dynamic_cohorts', $DB->get_field('cohort', 'component', ['id' => $free->id]));
     }
 }
