@@ -33,8 +33,8 @@ use tool_dynamic_cohorts\rule;
  * @license     http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class rule_access {
-    /** @var array Every capability required to manage rules in a context. */
-    private const CAPABILITIES = ['tool/dynamic_cohorts:manage', 'moodle/cohort:assign'];
+    /** @var array Every capability required to manage rules in a context; also who is alerted ({@see rule_alert}). */
+    public const CAPABILITIES = ['tool/dynamic_cohorts:manage', 'moodle/cohort:assign'];
 
     /**
      * Whether the current user may manage rules in a context.

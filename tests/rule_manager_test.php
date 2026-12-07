@@ -28,7 +28,6 @@ use tool_dynamic_cohorts\local\tool_dynamic_cohorts\condition\user_profile;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 
-
 /**
  * Tests for rule manager class.
  *

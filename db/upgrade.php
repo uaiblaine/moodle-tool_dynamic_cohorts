@@ -58,5 +58,21 @@ function xmldb_tool_dynamic_cohorts_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2024091300, 'tool', 'dynamic_cohorts');
     }
 
+    if ($oldversion < 2026042011) {
+        /* Store every condition class without a leading backslash. The real-time finder
+           (rule_manager::get_rules_with_condition()) matches the stored name against get_class(),
+           which has none, so a condition saved with one was never processed on events. */
+        $conditions = $DB->get_recordset('tool_dynamic_cohorts_c', null, '', 'id, classname');
+        foreach ($conditions as $condition) {
+            $classname = ltrim((string) $condition->classname, '\\');
+            if ($classname !== $condition->classname) {
+                $DB->set_field('tool_dynamic_cohorts_c', 'classname', $classname, ['id' => $condition->id]);
+            }
+        }
+        $conditions->close();
+
+        upgrade_plugin_savepoint(true, 2026042011, 'tool', 'dynamic_cohorts');
+    }
+
     return true;
 }

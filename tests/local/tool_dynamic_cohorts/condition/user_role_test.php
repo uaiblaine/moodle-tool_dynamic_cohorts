@@ -902,4 +902,70 @@ final class user_role_test extends \advanced_testcase {
         $this->assertCount(1, $actual);
         $this->assertArrayHasKey($user->id, $actual);
     }
+
+    /**
+     * The guest role and an operator the form does not offer are refused on save and break a stored condition.
+     */
+    public function test_guest_role_and_unknown_operator(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $guest = $DB->get_record('role', ['shortname' => 'guest']);
+        $student = $DB->get_record('role', ['shortname' => 'student']);
+        $category = $this->getDataGenerator()->create_category();
+        $config = fn(int $roleid, $operator) => ['operator' => $operator, 'roleid' => $roleid,
+            'contextlevel' => CONTEXT_COURSECAT, 'categoryid' => $category->id];
+
+        $condition = $this->get_condition();
+        // The control.
+        $this->assertSame([], $condition->config_form_validate($config($student->id, user_role::OPERATOR_HAVE_ROLE)));
+        $this->assertFalse($this->get_condition($config($student->id, user_role::OPERATOR_HAVE_ROLE))->is_broken());
+
+        $this->assertArrayHasKey('roleid', $condition->config_form_validate($config($guest->id, user_role::OPERATOR_HAVE_ROLE)));
+        $this->assertTrue($this->get_condition($config($guest->id, user_role::OPERATOR_HAVE_ROLE))->is_broken());
+
+        $this->assertArrayHasKey('operator', $condition->config_form_validate($config($student->id, 7)));
+        $this->assertArrayHasKey('operator', $condition->config_form_validate($config($student->id, '0<b>')));
+        $this->assertTrue($this->get_condition($config($student->id, 7))->is_broken());
+    }
+
+    /**
+     * Include children reads the subcategories in the query: no bound parameter per descendant context.
+     */
+    public function test_includechildren_binds_no_parameter_per_descendant(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $generator = $this->getDataGenerator();
+        $teacherrole = $DB->get_record('role', ['shortname' => 'teacher']);
+
+        $top = $generator->create_category();
+        $deepest = $top;
+        for ($i = 0; $i < 5; $i++) {
+            $deepest = $generator->create_category(['parent' => $deepest->id]);
+            $generator->create_course(['category' => $deepest->id]);
+        }
+        $sibling = $generator->create_category();
+
+        $inside = $generator->create_user();
+        $outside = $generator->create_user();
+        role_assign($teacherrole->id, $inside->id, context_coursecat::instance($deepest->id)->id);
+        role_assign($teacherrole->id, $outside->id, context_coursecat::instance($sibling->id)->id);
+
+        $config = ['operator' => user_role::OPERATOR_HAVE_ROLE, 'roleid' => $teacherrole->id,
+            'contextlevel' => CONTEXT_COURSECAT, 'categoryid' => $top->id];
+        $matched = function (array $config) use ($DB): array {
+            $result = $this->get_condition($config)->get_sql();
+            $sql = "SELECT u.id FROM {user} u {$result->get_join()} WHERE {$result->get_where()}";
+            return array_map('intval', array_keys($DB->get_records_sql($sql, $result->get_params())));
+        };
+
+        // The control: without children, an assignment five levels down does not count.
+        $this->assertSame([], $matched($config + ['includechildren' => 0]));
+        // With children: the deepest category's teacher, not the sibling's.
+        $this->assertSame([(int) $inside->id], $matched($config + ['includechildren' => 1]));
+
+        // The role, the two ancestors (the category and the system) and the path: ten descendants add nothing.
+        $this->assertCount(4, $this->get_condition($config + ['includechildren' => 1])->get_sql()->get_params());
+    }
 }

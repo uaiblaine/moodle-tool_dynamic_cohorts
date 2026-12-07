@@ -25,9 +25,14 @@ require_once($CFG->libdir . '/adminlib.php');
 /**
  * Setting: the conditions a category-level user may use.
  *
- * The choices are the discovered conditions that scope their referents
- * (condition_base::supports_category_scope()); they are loaded only when the setting is shown or
- * its default is applied, not every time the admin tree is built.
+ * The choices are the discovered conditions that can be held to a category
+ * (condition_base::supports_category_scope()), whoever writes them: the list must not depend on the
+ * administrator looking at it. Two kinds qualify. Conditions on courses, roles, cohorts,
+ * competencies and plans name referents the category owns or its parents make visible. Conditions
+ * on user attributes read the users of the whole site, and follow core's rules for showing each
+ * attribute to the writer (condition_base::user_field_in_scope() and scoped_user_may_use()), which
+ * are asked when a condition is written, not here. The choices are loaded only when the setting is
+ * shown or its default is applied, not every time the admin tree is built.
  *
  * @package     tool_dynamic_cohorts
  * @copyright   2026 Anderson Blaine

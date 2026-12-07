@@ -1,0 +1,2 @@
+# FG: A stored role condition on the guest role is not broken (the role exists).
+s{            // Check the role exists and is one the form offers: not the guest role.\n            if \(!array_key_exists\(\$this->get_roleid_value\(\), \$this->get_all_roles\(\)\)\) \{}{            // Check the role exists and is one the form offers: not the guest role.\n            if (!\$DB->get_record('role', ['id' => \$this->get_roleid_value()])) \{}s;

@@ -62,12 +62,16 @@ class rules_page {
 
         $context = rule_access::context_from_id($contextid);
 
+        /* Decided before anything is set up for the context: core_course_category::page_setup() and
+           the settings navigation of a category, or the admin page of the system, are built only for
+           a user who may manage rules there. */
+        require_login();
+        rule_access::require_manage($context);
+
         if ($context->contextlevel == CONTEXT_SYSTEM) {
             require_once($CFG->libdir . '/adminlib.php');
-            // The external page only checks the plugin capability; rule_access below adds the rest.
             admin_externalpage_setup('tool_dynamic_cohorts_rules');
         } else {
-            require_login();
             $PAGE->set_pagelayout('admin');
             $PAGE->set_context($context);
             $PAGE->set_url(self::url($context));
@@ -77,8 +81,6 @@ class rules_page {
             }
             $PAGE->set_title(get_string('managerules', 'tool_dynamic_cohorts'));
         }
-
-        rule_access::require_manage($context);
 
         return $context;
     }
@@ -102,6 +104,22 @@ class rules_page {
             $rulecontext = $rule->get_context();
             return $rulecontext->id == $context->id || str_starts_with($rulecontext->path, $context->path . '/');
         }));
+    }
+
+    /**
+     * Rules the page lists in a context that the current user may manage, each in its own cohort's context.
+     *
+     * The rules report lists these and index.php warns about these, so a rule whose capability is
+     * prohibited below the page's context is neither shown nor counted.
+     *
+     * @param context $context System or course category context.
+     * @return rule[]
+     */
+    public static function rules_managed_in(context $context): array {
+        return array_values(array_filter(
+            self::rules_in($context),
+            static fn(rule $rule): bool => rule_access::can_manage(rule_access::context_for($rule))
+        ));
     }
 
     /**

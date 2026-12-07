@@ -76,6 +76,10 @@ class condition_form extends moodleform {
             throw new moodle_exception('conditionnotincategory', 'tool_dynamic_cohorts', '', $condition->get_name());
         }
         $condition->set_scope($scope);
+        // The same answer as the condition's validate_scope() on save: not offered to this writer.
+        if ($scope !== null && !$condition->scoped_user_may_use()) {
+            throw new moodle_exception('conditionnotincategory', 'tool_dynamic_cohorts', '', $condition->get_name());
+        }
 
         return $condition;
     }
@@ -93,8 +97,11 @@ class condition_form extends moodleform {
         $condition = $this->get_condition();
         $errors = array_merge($errors, $condition->config_form_validate($data));
         if (empty($errors)) {
-            // The scope check reads the config the form would store.
+            /* The scope check reads the config the form would store, with the scope recorded as
+               condition_manager records it on save: a condition that checks its recorded scope
+               (cohort_field) refused every category-level user here without it. */
             $condition->set_config_data($condition::retrieve_config_data((object) $data));
+            $condition->record_scope();
             $errors = $condition->validate_scope();
         }
 
