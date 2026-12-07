@@ -11,8 +11,8 @@ Entries below cover the fork only; upstream history lives in that repository.
 
 $plugin->version = 2026100511: registers the broken-rule notification and its task, re-reads the
 web service declarations, and stores every condition class name without a leading backslash.
-Fixes from an external security report of 2026-12-07 (SEC-01..SEC-09) and from its review of
-those fixes.
+Fixes from an external security report of 2026-12-07 (SEC-01..SEC-09), from its review of those
+fixes, and from a full re-sweep of the result.
 
 ### Added
 
@@ -78,6 +78,20 @@ those fixes.
   message: a multilang name was resolved once, in the language the task ran in.
 - With competencies disabled the learning plan condition form names no template and says why;
   saving it was already refused.
+- A rule save that waited for the save lock decides again, on the rule and the cohort as they are
+  when it gets the lock, whether the user may make it: a manager's save that waited while an
+  administrator moved the rule to another category's cohort, or while core's cohort form moved the
+  cohort, used to go on and point the rule back, releasing the other cohort. Enabling, disabling
+  and deleting rules take the same lock and decide again under it: the toggle saved the whole rule
+  it had read before, so it could put back a cohort a save had just changed. Marking a rule broken
+  or working writes only those fields, for the same reason: processing marks rules from copies it
+  read earlier and takes no save lock.
+- A field operator of a user profile or cohort field condition must be an integer the form
+  offers, as every other condition's operator already was: one PHP reads only in part (`1abc`)
+  passed validation as the operator it starts with, and the save then failed with a `TypeError`
+  and rolled back. A stored operator the condition cannot read breaks it instead of throwing.
+- The competency condition form says when competencies are disabled, as the learning plan form
+  does.
 
 ### Fixed
 

@@ -123,17 +123,10 @@ class rule_manager {
      *     rule's cohort membership conditions would close a loop through other rules; nothing is written then.
      */
     public static function process_form(\stdClass $formdata): rule {
-        $storedrule = null;
-
-        /* Decided on the cohorts the save touches, not on the page the form came from: the cohort
-           the rule fills now, when editing (moving a rule off a cohort changes that cohort too),
-           and the cohort it is being pointed at. Before the validation below, so a rule or cohort
-           id that does not exist is decided in the system context instead of being reported. */
-        if (!empty($formdata->id)) {
-            $storedrule = rule::get_record(['id' => (int) $formdata->id]) ?: null;
-            rule_access::require_manage(rule_access::context_for($storedrule));
-        }
-        rule_access::require_manage(rule_access::context_for_cohort((int) ($formdata->cohortid ?? 0)));
+        /* Before the validation below, so a rule or cohort id that does not exist is decided in the
+           system context instead of being reported, and before the lock, so a user who may not save
+           neither waits for it nor holds up the saves of those who may. */
+        self::require_save_allowed($formdata);
 
         $formdata->enabled = 0;
         self::validate_submitted_data($formdata);
@@ -158,6 +151,10 @@ class rule_manager {
         $lock = self::get_save_lock();
 
         try {
+            /* Again under the lock, on the rows as they are now: while this save waited, another one
+               may have moved the rule to a cohort of another category, or core's cohort form the cohort. */
+            $storedrule = self::require_save_allowed($formdata);
+
             // The conditions first: the loop check must not answer about a cohort the user may not name.
             condition_manager::validate_form($formdata, $storedrule);
 
@@ -173,12 +170,36 @@ class rule_manager {
     }
 
     /**
+     * Refuse a save the user may not make, and read the rule it edits.
+     *
+     * Decided on the cohorts the save touches, not on the page the form came from: the cohort the
+     * rule fills now, when editing (moving a rule off a cohort changes that cohort too), and the
+     * cohort it is being pointed at. Both contexts are read from the database on every call.
+     *
+     * @param \stdClass $formdata Data received from rule_form.
+     * @return rule|null The rule as stored now, or null for a new rule or one that is gone.
+     * @throws \required_capability_exception When the user may not manage either cohort.
+     */
+    private static function require_save_allowed(\stdClass $formdata): ?rule {
+        $storedrule = null;
+        if (!empty($formdata->id)) {
+            $storedrule = rule::get_record(['id' => (int) $formdata->id]) ?: null;
+            rule_access::require_manage(rule_access::context_for($storedrule));
+        }
+        rule_access::require_manage(rule_access::context_for_cohort((int) ($formdata->cohortid ?? 0)));
+        return $storedrule;
+    }
+
+    /**
      * Take the lock that serialises every rule save on the site.
+     *
+     * Every door that writes a rule row from a rule it read (the save, the toggle, the deletion)
+     * takes it, and reads the rule again once it holds it.
      *
      * @return \core\lock\lock
      * @throws moodle_exception When another save holds it past the timeout; nothing is written then.
      */
-    private static function get_save_lock(): \core\lock\lock {
+    public static function get_save_lock(): \core\lock\lock {
         $factory = \core\lock\lock_config::get_lock_factory('tool_dynamic_cohorts');
         $lock = $factory->get_lock(self::SAVE_LOCK_KEY, self::SAVE_LOCK_TIMEOUT);
         if (!$lock) {
