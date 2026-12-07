@@ -211,9 +211,7 @@ class rule extends persistent {
         $ruleid = (int) $this->get('id');
         $stored = $ruleid ? $DB->get_field(self::TABLE, 'broken', ['id' => $ruleid]) : false;
 
-        $this->set('broken', 1);
-        $this->set('enabled', 0);
-        $this->save();
+        $this->write_flags(['broken' => 1, 'enabled' => 0]);
 
         // A row that was not there (false) has no managers to tell; one broken already was told.
         if ($stored === false || (int) $stored !== 0) {
@@ -232,8 +230,33 @@ class rule extends persistent {
      * Mark rule as unbroken,
      */
     public function mark_unbroken(): void {
-        $this->set('broken', 0);
-        $this->save();
+        $this->write_flags(['broken' => 0]);
+    }
+
+    /**
+     * Write some fields of the stored rule and nothing else.
+     *
+     * Processing marks rules from objects it read earlier, possibly cached copies, and takes no save
+     * lock; persistent::save() would write every field back, undoing a save that moved the rule to
+     * another cohort meanwhile. A rule not stored yet is saved whole, as before.
+     *
+     * @param array $fields Values keyed by field name.
+     * @return void
+     */
+    private function write_flags(array $fields): void {
+        global $DB, $USER;
+
+        foreach ($fields as $name => $value) {
+            $this->set($name, $value);
+        }
+        if (!$this->get('id')) {
+            $this->save();
+            return;
+        }
+
+        $DB->update_record(self::TABLE, (object) (['id' => $this->get('id'), 'timemodified' => time(),
+            'usermodified' => (int) ($USER->id ?? 0)] + $fields));
+        $this->after_update(true);
     }
 
     /**

@@ -156,7 +156,28 @@ trait fields_trait {
      * @return int
      */
     protected function get_operator_value(): int {
-        return $this->get_config_data()[$this->get_field_name() . '_operator'] ?? self::TEXT_IS_EQUAL_TO;
+        // An operator that is not an integer reads as none of them (-1), which is_known_operator() refuses.
+        return self::int_value($this->get_config_data()[$this->get_field_name() . '_operator'] ?? self::TEXT_IS_EQUAL_TO) ?? -1;
+    }
+
+    /**
+     * Whether the configured operator is one the condition's SQL reads for the configured field's data type.
+     *
+     * Read by is_broken(): get_sql() builds no WHERE for an operator it does not know. Wider than
+     * the form for a checkbox, which is offered "is equal to" only while get_menu_sql() reads "is not
+     * equal to" too, and rules saved before the form narrowed carry it.
+     *
+     * @return bool
+     */
+    protected function is_known_operator(): bool {
+        $field = $this->get_fields_info()[$this->get_field_name()] ?? null;
+        if ($field === null) {
+            return false;
+        }
+        $operators = $field->datatype === self::FIELD_DATA_TYPE_CHECKBOX
+            ? $this->get_menu_operators()
+            : $this->get_operators_for_datatype($field->datatype);
+        return array_key_exists($this->get_operator_value(), $operators);
     }
 
     /**
@@ -290,7 +311,7 @@ trait fields_trait {
         /* The config data reaches the save as JSON the client wrote, not through this form's
            elements, so the operator is checked against the list the form offers: an unknown one
            builds no WHERE at all ({@see get_text_sql()}), which leaves the condition matching everyone. */
-        if (!array_key_exists((int) ($data[$operator] ?? -1), $this->get_operators_for_datatype($datatype))) {
+        if (!self::is_offered_int($data[$operator] ?? null, $this->get_operators_for_datatype($datatype))) {
             $errors['fieldgroup'] = get_string('invalidfieldvalue', 'tool_dynamic_cohorts');
             return $errors;
         }

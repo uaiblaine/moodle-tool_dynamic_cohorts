@@ -619,6 +619,11 @@ class cohort_field extends condition_base {
                 return true;
             }
 
+            // An operator the SQL does not read for the field: get_sql() would build no WHERE.
+            if (!$this->is_known_operator()) {
+                return true;
+            }
+
             /* Configured category is gone: read from the tables, not from the categories the current
                user may see, which on an observer is whoever fired the event. */
             if ($configuredfield == 'contextid') {
