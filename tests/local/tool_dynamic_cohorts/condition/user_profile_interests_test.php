@@ -330,6 +330,28 @@ final class user_profile_interests_test extends \advanced_testcase {
     }
 
     /**
+     * One tag repeated counts once per copy against the cap, and a stored repeat is read once.
+     */
+    public function test_repeated_tags_are_bounded_and_read_once(): void {
+        $this->resetAfterTest();
+        $tag = $this->create_tags()['Cats'];
+        $config = fn(int $copies) => [
+            'tags_operator' => condition_base::TEXT_CONTAINS,
+            'tags' => array_fill(0, $copies, (string) $tag->id),
+        ];
+
+        // The stored config is the posted one: the copies themselves are what the cap bounds.
+        $condition = $this->get_condition();
+        $this->assertArrayHasKey('tags', $condition->config_form_validate($config(user_profile_interests::MAX_TAGS + 1)));
+        $this->assertSame([], $condition->config_form_validate($config(user_profile_interests::MAX_TAGS)));
+
+        // A row stored before the cap (or written by hand) names its tag once and binds it once.
+        $stored = $this->get_condition($config(3));
+        $this->assertSame(1, substr_count($stored->get_config_description(), 'Cats'));
+        $this->assertCount(1, array_filter($stored->get_sql()->get_params(), fn($value) => (int) $value === (int) $tag->id));
+    }
+
+    /**
      * A tag deleted after the save is shown by its id, escaped like every badge.
      */
     public function test_missing_tag_description(): void {

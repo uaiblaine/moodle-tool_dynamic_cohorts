@@ -11,7 +11,8 @@ Entries below cover the fork only; upstream history lives in that repository.
 
 $plugin->version = 2026100511: registers the broken-rule notification and its task, re-reads the
 web service declarations, and stores every condition class name without a leading backslash.
-Fixes from an external security report of 2026-12-07 (SEC-01..SEC-09).
+Fixes from an external security report of 2026-12-07 (SEC-01..SEC-09) and from its review of
+those fixes.
 
 ### Added
 
@@ -62,6 +63,21 @@ Fixes from an external security report of 2026-12-07 (SEC-01..SEC-09).
   lists in conditions offer a hidden course only to a viewer who may see it. The web services
   declare both capabilities they require. The privacy provider returns early on an empty user list
   and exports only for the system context (SEC-09).
+
+- The cohort and tag caps count every posted id, repeats included: one id repeated 70,000 times
+  passed the cap of 50 and was stored, then bound 70,000 parameters into one `IN (...)` (more than
+  PostgreSQL accepts) and repeated the name as often in the description. A stored list is read
+  without its repeats. The competency, learning plan template and plan status lists count their
+  repeats the same way; their readers already dropped them.
+- The rules report reads no rule for a viewer it will refuse; core builds it before it asks
+  `can_view()`, so a refused call still listed every rule of the subtree first.
+- A rule save refuses its conditions before the loop check: a category manager naming a cohort
+  outside the category got "would close a loop" when that cohort's rule read back their own,
+  which told them so; now they get the out-of-scope refusal, as for any other cohort.
+- The broken-rule alert reads the rule's name in each recipient's language, as the rest of the
+  message: a multilang name was resolved once, in the language the task ran in.
+- With competencies disabled the learning plan condition form names no template and says why;
+  saving it was already refused.
 
 ### Fixed
 

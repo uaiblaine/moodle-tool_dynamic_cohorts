@@ -70,13 +70,13 @@ class rule_alert {
     public static function send(rule $rule, string $reason): int {
         $context = $rule->get_context();
         $url = new \moodle_url('/admin/tool/dynamic_cohorts/index.php', ['contextid' => $context->id]);
-        $plainname = format_string($rule->get('name'), true, ['context' => $context, 'escape' => false]);
-        $htmlname = format_string($rule->get('name'), true, ['context' => $context]);
-
         $sent = 0;
         foreach (self::recipients($context) as $user) {
             $previouslang = force_current_language($user->lang);
             try {
+                // In the recipient's language too: a multilang filter picks the name's variant.
+                $plainname = format_string($rule->get('name'), true, ['context' => $context, 'escape' => false]);
+                $htmlname = format_string($rule->get('name'), true, ['context' => $context]);
                 $reasontext = self::reason_text($reason);
                 $linkname = get_string('messagerulebroken_contexturlname', 'tool_dynamic_cohorts');
                 $action = get_string('messagerulebroken_action', 'tool_dynamic_cohorts');
