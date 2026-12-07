@@ -512,4 +512,28 @@ final class competency_proficiency_test extends \advanced_testcase {
         );
         $this->assertFalse($this->condition($config)->is_broken());
     }
+
+    /**
+     * With competencies disabled the form says why before the user searches for one.
+     */
+    public function test_form_says_competencies_are_disabled(): void {
+        $this->setAdminUser();
+        $form = function (): \MoodleQuickForm {
+            $mform = new \MoodleQuickForm('competencyproficiency', 'post', '');
+            $this->condition([])->config_form_add($mform);
+            return $mform;
+        };
+
+        // The control: enabled, the search is offered and no notice is shown.
+        set_config('enabled', 1, 'core_competency');
+        $enabled = $form();
+        $this->assertTrue($enabled->elementExists('competencyids'));
+        $this->assertFalse($enabled->elementExists('competenciesdisabled'));
+
+        set_config('enabled', 0, 'core_competency');
+        $this->assertSame(
+            get_string('competenciesarenotenabled', 'core_competency'),
+            $form()->getElement('competenciesdisabled')->toHtml()
+        );
+    }
 }

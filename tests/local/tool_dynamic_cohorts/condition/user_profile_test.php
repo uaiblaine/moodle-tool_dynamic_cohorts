@@ -302,4 +302,25 @@ final class user_profile_test extends \advanced_testcase {
         role_assign($sysrole, $manager->id, SYSCONTEXTID);
         $this->assertSame([], $scoped($auth));
     }
+
+    /**
+     * The operator is an integer the form offers: a string PHP reads only in part is refused when
+     * posted, and breaks the condition when stored, instead of throwing wherever it is read.
+     */
+    public function test_operator_must_be_an_offered_integer(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $config = fn($operator) => ['profilefield' => 'username', 'username_operator' => $operator, 'username_value' => 'x'];
+
+        // The control: the operator as the form posts it, a numeric string.
+        $offered = (string) condition_base::TEXT_CONTAINS;
+        $this->assertSame([], $this->get_condition()->config_form_validate($config($offered)));
+        $this->assertFalse($this->get_condition($config($offered))->is_broken());
+        $this->get_condition($config($offered))->get_config_description();
+
+        foreach ([$offered . 'abc', $offered . '.0', ' ' . $offered, '0' . $offered, 99] as $operator) {
+            $this->assertArrayHasKey('fieldgroup', $this->get_condition()->config_form_validate($config($operator)), $operator);
+            $this->assertTrue($this->get_condition($config($operator))->is_broken(), $operator);
+        }
+    }
 }
