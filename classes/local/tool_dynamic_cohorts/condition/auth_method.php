@@ -64,11 +64,27 @@ class auth_method extends user_profile {
     }
 
     /**
+     * A category-level user may match on the authentication method only where core shows it to them.
+     *
+     * {@see condition_base::user_field_in_scope()}: with moodle/user:viewalldetails in the system context.
+     *
+     * @return bool
+     */
+    public function scoped_user_may_use(): bool {
+        return $this->standard_field_in_scope('auth');
+    }
+
+    /**
      * Returns a list of all fields with extra data (shortname, name, datatype, param1 and type).
+     *
+     * None in a scope whose writer may not read the method, so the inherited validate_scope() refuses it.
      *
      * @return \stdClass[]
      */
     protected function get_fields_info(): array {
+        if (!$this->scoped_user_may_use()) {
+            return [];
+        }
 
         $field = 'auth';
         $options = [];

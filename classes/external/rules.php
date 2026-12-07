@@ -54,11 +54,20 @@ class rules extends external_api {
     /**
      * Deletes provided rules.
      *
-     * @param array $ruleids Rule IDs.
+     * @param array $ruleids Rule IDs; at least one, each deleted once.
      * @return array
+     * @throws invalid_parameter_exception When the list is empty or a rule does not exist.
      */
     public static function delete_rules(array $ruleids): array {
-        self::validate_parameters(self::delete_rules_parameters(), ['ruleids' => $ruleids]);
+        $params = self::validate_parameters(self::delete_rules_parameters(), ['ruleids' => $ruleids]);
+
+        /* Each rule once, so it is deleted and its rule_deleted event raised once. An empty list
+           names no rule whose context could decide the call, so it is refused rather than answered
+           as done without any check. */
+        $ruleids = array_values(array_unique(array_map('intval', $params['ruleids'])));
+        if (empty($ruleids)) {
+            throw new invalid_parameter_exception('No rule to delete.');
+        }
 
         /* One operation for the whole list: every rule must exist and be manageable by the caller
            in its own cohort's context before any of them is deleted, so one refused id leaves every

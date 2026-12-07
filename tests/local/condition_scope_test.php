@@ -337,19 +337,27 @@ final class condition_scope_test extends \advanced_testcase {
         global $CFG;
 
         $config = ['profilefield' => 'email', 'email_operator' => condition_base::TEXT_CONTAINS, 'email_value' => 'x'];
+        $city = ['profilefield' => 'city', 'city_operator' => condition_base::TEXT_CONTAINS, 'city_value' => 'x'];
         $this->setUser($this->manager);
         $this->assert_out_of_scope('user_profile', $config);
-
-        // The controls: a non-identity field; and email where core would show it to the manager.
-        $city = ['profilefield' => 'city', 'city_operator' => condition_base::TEXT_CONTAINS, 'city_value' => 'x'];
-        $this->save_with('user_profile', $city);
-        // Unless the site hides it: core shows a hidden field only with viewhiddendetails over the user.
-        $CFG->hiddenuserfields = 'city';
+        // City is a field core can make an identity field, so it follows the same rule.
         $this->assert_out_of_scope('user_profile', $city);
-        $CFG->hiddenuserfields = '';
-        $CFG->showuseridentity = 'email';
+
+        // The controls: a field that is never an identity field; email and city where core would show them.
+        $this->save_with('user_profile', ['profilefield' => 'firstname',
+            'firstname_operator' => condition_base::TEXT_CONTAINS, 'firstname_value' => 'x']);
+        $CFG->showuseridentity = 'email,city';
         assign_capability('moodle/site:viewuseridentity', CAP_ALLOW, $this->roleid, $this->contexts['a']->id);
+        $this->save_with('user_profile', $city);
         $this->save_with('user_profile', $config);
+
+        // A field the site hides: core shows it only with viewhiddendetails over the user.
+        $suspended = ['profilefield' => 'suspended', 'suspended_operator' => condition_base::TEXT_IS_EQUAL_TO,
+            'suspended_value' => 1];
+        $this->save_with('user_profile', $suspended);
+        $CFG->hiddenuserfields = 'suspended';
+        $this->assert_out_of_scope('user_profile', $suspended);
+        $CFG->hiddenuserfields = '';
         $this->assertCount(1, $this->rule->get_condition_records());
     }
 
@@ -425,6 +433,32 @@ final class condition_scope_test extends \advanced_testcase {
         $this->assertMatchesRegularExpression('/<option value="' . preg_quote(self::NS . 'course_completed', '/') . '"/', $html);
         $lastlogin = preg_quote(self::NS . 'user_last_login', '/');
         $this->assertDoesNotMatchRegularExpression('/<option value="' . $lastlogin . '"/', $html);
+    }
+
+    /**
+     * The rule form's list leaves out an attribute condition core would not let the category manager read.
+     */
+    public function test_rule_form_offers_only_conditions_the_user_may_match(): void {
+        $this->setUser($this->manager);
+        set_config('categoryconditions', self::NS . 'course_completed,' . self::NS . 'auth_method', 'tool_dynamic_cohorts');
+        $authmethod = '/<option value="' . preg_quote(self::NS . 'auth_method', '/') . '"/';
+        $ajaxdata = ['id' => 0, 'contextid' => $this->contexts['a']->id];
+        $render = fn(): string => (new rule_form(null, null, 'post', '', [], true, $ajaxdata, true))->render();
+
+        // Without moodle/user:viewalldetails in the system context, the authentication method is withheld.
+        $html = $render();
+        $this->assertMatchesRegularExpression('/<option value="' . preg_quote(self::NS . 'course_completed', '/') . '"/', $html);
+        $this->assertDoesNotMatchRegularExpression($authmethod, $html);
+
+        // The control: the same manager, granted it there, is offered the condition.
+        $roleid = $this->getDataGenerator()->create_role();
+        assign_capability('moodle/user:viewalldetails', CAP_ALLOW, $roleid, \core\context\system::instance()->id);
+        role_assign($roleid, $this->manager, \core\context\system::instance()->id);
+        accesslib_clear_all_caches_for_unit_testing();
+        $this->setUser($this->manager);
+        // Still a category-level writer: the capability adds the right to read, not the system scope.
+        $this->assertNotNull(\tool_dynamic_cohorts\local\rule_access::condition_scope($this->contexts['a']));
+        $this->assertMatchesRegularExpression($authmethod, $render());
     }
 
     /**
@@ -928,5 +962,81 @@ final class condition_scope_test extends \advanced_testcase {
         $classname = self::NS . 'competency_proficiency';
         $result = \tool_dynamic_cohorts\external\condition_form::submit($classname, $data, $this->contexts['a']->id);
         $this->assertStringContainsString('rated in any course of the category', $result['description']);
+    }
+
+    /**
+     * Conditions on user attributes core hides by a capability over every user are refused on save without it.
+     */
+    public function test_attribute_conditions_follow_core_rules(): void {
+        global $CFG;
+
+        $auth = ['authmethod' => 'auth', 'auth_operator' => condition_base::TEXT_IS_EQUAL_TO, 'auth_value' => 'manual'];
+        $lastlogin = ['operator' => 1];
+        $this->setUser($this->manager);
+        $this->assert_out_of_scope('auth_method', $auth);
+        $CFG->hiddenuserfields = 'lastaccess';
+        $this->assert_out_of_scope('user_last_login', $lastlogin);
+
+        // The controls: viewalldetails and viewhiddendetails for the whole site.
+        $sysrole = $this->getDataGenerator()->create_role();
+        assign_capability('moodle/user:viewalldetails', CAP_ALLOW, $sysrole, SYSCONTEXTID);
+        assign_capability('moodle/user:viewhiddendetails', CAP_ALLOW, $sysrole, SYSCONTEXTID);
+        role_assign($sysrole, $this->manager, SYSCONTEXTID);
+        $this->save_with('auth_method', $auth);
+        $this->rule = $this->save_with('user_last_login', $lastlogin);
+        $this->assertCount(1, $this->rule->get_condition_records());
+
+        // Processing has no writer to ask: the saved rule is not broken by it.
+        $this->setUser(null);
+        $this->assertFalse($this->rule->is_broken(true));
+    }
+
+    /**
+     * A hidden course is offered and accepted only to a holder of viewhiddencourses in it.
+     */
+    public function test_hidden_course_needs_viewhiddencourses(): void {
+        global $DB;
+
+        $DB->set_field('course', 'visible', 0, ['id' => $this->courses['a1']->id]);
+        $config = ['operator' => 1, 'courseid' => $this->courses['a1']->id];
+        $option = fn(string $key) => '/<option value="' . $this->courses[$key]->id . '"/';
+        $render = fn() => (new condition_form(null, ['classname' => self::NS . 'course_completed',
+            'scope' => $this->contexts['a']]))->render();
+
+        $this->setUser($this->manager);
+        $this->assertFalse(has_capability('moodle/course:viewhiddencourses', \context_course::instance($this->courses['a1']->id)));
+        $this->assert_out_of_scope('course_completed', $config);
+        $html = $render();
+        $this->assertDoesNotMatchRegularExpression($option('a1'), $html);
+        // The control in the same list: a visible course of the category.
+        $this->assertMatchesRegularExpression($option('a'), $html);
+
+        // The control: viewhiddencourses in the category.
+        assign_capability('moodle/course:viewhiddencourses', CAP_ALLOW, $this->roleid, $this->contexts['a']->id);
+        $this->assertMatchesRegularExpression($option('a1'), $render());
+        $this->rule = $this->save_with('course_completed', $config);
+        $this->assertCount(1, $this->rule->get_condition_records());
+
+        // Processing checks the place only: there is no writer to ask.
+        $this->setUser(null);
+        $this->assertFalse($this->rule->is_broken(true));
+    }
+
+    /**
+     * The modal records the scope before checking it, as the save does: a cohort field condition validates.
+     */
+    public function test_condition_modal_records_the_scope(): void {
+        $this->setUser($this->manager);
+        $_POST['sesskey'] = sesskey();
+        $customdata = ['classname' => self::NS . 'cohort_field', 'scope' => $this->contexts['a']];
+        $submitted = fn(string $value) => ['name_value' => $value] + $this->cohort_name_config() + ['id' => 0,
+            'sortorder' => 0, '_qf__tool_dynamic_cohorts_condition_form' => 1, 'sesskey' => sesskey()];
+
+        $form = new condition_form(null, $customdata, 'post', '', null, true, $submitted('Match'));
+        $this->assertTrue($form->is_validated());
+
+        // The control: an empty value for "contains" is still refused.
+        $form = new condition_form(null, $customdata, 'post', '', null, true, $submitted(''));
+        $this->assertFalse($form->is_validated());
     }
 }

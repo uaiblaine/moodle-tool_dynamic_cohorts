@@ -30,7 +30,7 @@ $functions = [
         'methodname'      => 'submit',
         'description'     => 'Submits condition form',
         'type'            => 'read',
-        'capabilities'    => 'tool/dynamic_cohorts:manage',
+        'capabilities'    => 'tool/dynamic_cohorts:manage, moodle/cohort:assign',
         'ajax'            => true,
     ],
     'tool_dynamic_cohorts_get_total_matching_users_for_rule' => [
@@ -38,7 +38,7 @@ $functions = [
         'methodname'      => 'get_total',
         'description'     => 'Returns a number of matching users for provided rule ',
         'type'            => 'read',
-        'capabilities'    => 'tool/dynamic_cohorts:manage',
+        'capabilities'    => 'tool/dynamic_cohorts:manage, moodle/cohort:assign',
         'ajax'            => true,
     ],
     'tool_dynamic_cohorts_get_conditions' => [
@@ -46,7 +46,7 @@ $functions = [
         'methodname'      => 'get_conditions',
         'description'     => 'Returns a list of conditions for provided rule ',
         'type'            => 'read',
-        'capabilities'    => 'tool/dynamic_cohorts:manage',
+        'capabilities'    => 'tool/dynamic_cohorts:manage, moodle/cohort:assign',
         'ajax'            => true,
     ],
     'tool_dynamic_cohorts_delete_rules' => [
@@ -54,7 +54,7 @@ $functions = [
         'methodname'      => 'delete_rules',
         'description'     => 'Delete provided rules',
         'type'            => 'write',
-        'capabilities'    => 'tool/dynamic_cohorts:manage',
+        'capabilities'    => 'tool/dynamic_cohorts:manage, moodle/cohort:assign',
         'ajax'            => true,
     ],
     'tool_dynamic_cohorts_toggle_rule_status' => [
@@ -62,7 +62,7 @@ $functions = [
         'methodname'      => 'toggle_status',
         'description'     => 'Toggles status for given rule (disable or enable)',
         'type'            => 'write',
-        'capabilities'    => 'tool/dynamic_cohorts:manage',
+        'capabilities'    => 'tool/dynamic_cohorts:manage, moodle/cohort:assign',
         'ajax'            => true,
     ],
     'tool_dynamic_cohorts_search_competencies' => [
@@ -70,7 +70,7 @@ $functions = [
         'methodname'      => 'execute',
         'description'     => 'Searches competencies for the competency proficiency condition',
         'type'            => 'read',
-        'capabilities'    => 'tool/dynamic_cohorts:manage',
+        'capabilities'    => 'tool/dynamic_cohorts:manage, moodle/cohort:assign',
         'ajax'            => true,
     ],
 ];

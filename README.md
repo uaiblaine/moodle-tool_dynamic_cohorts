@@ -138,6 +138,26 @@ cohort sync fills the rule's own cohort. The rule is then marked broken and disa
 its current members: cron and real-time processing skip it rather than match everyone or no one.
 The rule's conditions say what is wrong; fix or remove the condition, save and enable the rule.
 
+When a rule becomes broken, its managers are told: the site administrators and everyone holding
+both capabilities in the rule's context (the system, or the category its cohort lives in) receive a
+notification (_A dynamic cohort rule is broken and has been disabled_, popup and email by default, adjustable in each
+user's notification preferences) naming the rule, the reason and a link to the rules page. It is
+sent once, when the rule changes from working to broken, by an ad-hoc task on the next cron run.
+
+### Rules that feed each other
+
+Two rules can depend on each other's cohorts, for example rule 1 filling cohort X with the users
+who are not in cohort Y, and rule 2 filling Y with the members of X. Such rules never settle: each
+change one makes undoes the other's. A rule save is refused when its cohort membership conditions
+close such a loop through other rules' cohorts. Loops a save cannot see (through cohort field
+conditions, or rules saved before this check) are stopped while rules are processed: a rule may
+change one user's membership of its cohort at most eight times in one request or processing task,
+and the rule that reaches the limit is marked broken, which sends the notification above. This
+stops the loops real-time processing runs inside one request or task, which never end on their
+own. Two rules without real-time processing that undo each other through cohort field conditions
+are not detected: each scheduled run flips the users once, and the rules page shows the cohorts
+changing.
+
 # Configuration
 
 ## Prerequisites
@@ -188,8 +208,14 @@ as usual (_the category > More > Cohorts_, which needs `moodle/cohort:manage`).
   tick them there.
 - Refer only to what lies in the category. Course conditions take its courses. The role condition
   takes the category or one of its courses, never the system level. Cohort conditions take the
-  category's cohorts and the visible cohorts above it. Profile conditions offer identity and
-  hidden fields only where core would show them to that user. Competency conditions take
+  category's cohorts and the visible cohorts above it, except cohorts another plugin manages.
+  Course conditions offer a hidden course only to a user who may see hidden courses there.
+  User attribute conditions follow core's rules for showing those attributes to that user: a field
+  the site hides (_Hide user fields_, last access included) needs `moodle/user:viewhiddendetails` in
+  the system context; a field that can be an identity field (_Show user identity_: username, email,
+  ID number, department, institution, city, country) only where it is one in the category for that
+  user; the authentication method (the profile field and the _Authentication method_ condition)
+  needs `moodle/user:viewalldetails` in the system context. Competency conditions take
   competencies of the category's frameworks and of the visible frameworks above it; the site-wide
   rating only for the category's own frameworks, and "any course" counts only the category's
   courses. Learning plan conditions take the category's templates and the visible templates above
@@ -211,6 +237,12 @@ shows each matched user's full name and only the identity fields core shows that
 category (_Show user identity_, `moodle/site:viewuseridentity`, profile field visibility); its
 filters and download follow the same columns. At the system level it shows username, email address
 and ID number.
+
+Every condition is also a question about the matched users: a category-level user who may match a
+profile field learns its value for every user of the site, not only for the users of the category.
+Core's rules above decide which attributes they may ask about; for a custom profile field visible
+to teachers, or an identity field the site shows, holding the capability in the category is
+enough. Untick a condition in _Conditions available in course categories_ to withhold it.
 
 ## Rule processing options
 Rules are processed regularly by cron; by default cron will add each user to the specified cohort one by one. For large sets of users, this can take a long time and potentially block other cron tasks.
@@ -308,7 +340,8 @@ is admin-only until granted explicitly.
 
 # Privacy
 
-The plugin stores no data about the users a rule matches. It records only which user
+The plugin stores no data about the users a rule matches. The broken-rule notification is a core
+message, kept and deleted by core's messaging privacy provider. It records only which user
 created or last updated each rule and each condition (the `usermodified` column on both of
 its tables), and the privacy provider exports and deletes that on request.
 

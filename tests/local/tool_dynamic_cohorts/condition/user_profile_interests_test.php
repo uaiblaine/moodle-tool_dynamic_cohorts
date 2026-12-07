@@ -275,4 +275,66 @@ final class user_profile_interests_test extends \advanced_testcase {
             '\core\event\user_updated',
         ], $this->get_condition()->get_events());
     }
+
+    /**
+     * Tag ids must be integers: "5<img>" is refused and breaks a stored condition, which then matches nobody.
+     */
+    public function test_tags_must_be_integer_ids(): void {
+        $good = ['tags_operator' => condition_base::TEXT_DOES_NOT_CONTAIN, 'tags' => ['5']];
+        $bad = ['tags_operator' => condition_base::TEXT_DOES_NOT_CONTAIN, 'tags' => ['5<img src=x>']];
+
+        $condition = $this->get_condition();
+        $this->assertSame([], $condition->config_form_validate($good));
+        $this->assertArrayHasKey('tags', $condition->config_form_validate($bad));
+        $this->assertFalse($this->get_condition($good)->is_broken());
+        $this->assertTrue($this->get_condition($bad)->is_broken());
+
+        // Matching nobody: "does not contain" over no valid tag would be every user.
+        $this->assertSame('1=0', $this->get_condition($bad)->get_sql()->get_where());
+        $this->assertNotSame('1=0', $this->get_condition($good)->get_sql()->get_where());
+    }
+
+    /**
+     * A missing or unknown operator is refused on save and breaks a stored condition.
+     */
+    public function test_tags_operator_is_required(): void {
+        $condition = $this->get_condition();
+
+        $this->assertArrayHasKey('tags_operator', $condition->config_form_validate(['tags' => [5]]));
+        $this->assertArrayHasKey('tags_operator', $condition->config_form_validate(['tags' => [5], 'tags_operator' => '1<b>']));
+        $this->assertSame([], $condition->config_form_validate(['tags' => [5], 'tags_operator' => condition_base::TEXT_CONTAINS]));
+
+        $this->assertTrue($this->get_condition(['tags' => [5]])->is_broken());
+        $this->assertFalse($this->get_condition(['tags' => [5], 'tags_operator' => condition_base::TEXT_CONTAINS])->is_broken());
+
+        // Broken, it matches nobody rather than every user without the tag.
+        $this->assertSame('1=0', $this->get_condition(['tags' => [5]])->get_sql()->get_where());
+        $this->assertNotSame('1=0', $this->get_condition(['tags' => [5], 'tags_operator' => condition_base::TEXT_CONTAINS])
+            ->get_sql()->get_where());
+    }
+
+    /**
+     * A condition names at most MAX_TAGS tags.
+     */
+    public function test_tag_list_is_bounded(): void {
+        $ids = range(1, user_profile_interests::MAX_TAGS + 1);
+        $condition = $this->get_condition();
+
+        $this->assertArrayHasKey('tags', $condition->config_form_validate(
+            ['tags_operator' => condition_base::TEXT_CONTAINS, 'tags' => $ids]
+        ));
+        // The control: the cap itself.
+        $this->assertSame([], $condition->config_form_validate(
+            ['tags_operator' => condition_base::TEXT_CONTAINS, 'tags' => array_slice($ids, 0, user_profile_interests::MAX_TAGS)]
+        ));
+    }
+
+    /**
+     * A tag deleted after the save is shown by its id, escaped like every badge.
+     */
+    public function test_missing_tag_description(): void {
+        $description = $this->get_condition(['tags_operator' => condition_base::TEXT_CONTAINS, 'tags' => [999999]])
+            ->get_config_description();
+        $this->assertStringContainsString(get_string('missingtag', 'tool_dynamic_cohorts', 999999), $description);
+    }
 }

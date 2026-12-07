@@ -96,13 +96,25 @@ class rule_form extends dynamic_form {
         $mform->setType('isconditionschanged', PARAM_BOOL);
         $mform->setDefault('isconditionschanged', 0);
 
-        // A category-level user is offered only the conditions available in a category.
-        $scoped = rule_access::condition_scope($this->get_context_for_dynamic_submission()) !== null;
-        $categoryconditions = $scoped ? condition_manager::category_conditions() : [];
+        /* A category-level user is offered only the conditions available in a category, and of those
+           only the ones core's rules let this user match ({@see condition_base::scoped_user_may_use()}),
+           as the condition modal and the save decide. */
+        $scope = rule_access::condition_scope($this->get_context_for_dynamic_submission());
+        $categoryconditions = $scope !== null ? condition_manager::category_conditions() : [];
 
         $conditions = ['' => get_string('choosedots')];
         foreach (condition_manager::get_all_conditions() as $class => $condition) {
-            if (!$scoped || in_array($class, $categoryconditions, true)) {
+            if ($scope === null) {
+                $conditions[$class] = $condition->get_name();
+                continue;
+            }
+            if (!in_array($class, $categoryconditions, true)) {
+                continue;
+            }
+            // A clone: get_all_conditions() hands out per-request shared instances.
+            $candidate = clone $condition;
+            $candidate->set_scope($scope);
+            if ($candidate->scoped_user_may_use()) {
                 $conditions[$class] = $condition->get_name();
             }
         }

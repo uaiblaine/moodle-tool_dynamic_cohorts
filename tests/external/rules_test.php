@@ -213,4 +213,69 @@ final class rules_test extends externallib_advanced_testcase {
         $rule = rule::get_record(['id' => $rule->get('id')]);
         $this->assertFalse($rule->is_enabled());
     }
+
+    /**
+     * Call the delete service as amd/src/manage_rules.js does.
+     *
+     * @param array $ruleids Rule ids.
+     * @return array The response.
+     */
+    private function call_delete(array $ruleids): array {
+        $_POST['sesskey'] = sesskey();
+        return \core_external\external_api::call_external_function(
+            'tool_dynamic_cohorts_delete_rules',
+            ['ruleids' => $ruleids],
+            true
+        );
+    }
+
+    /**
+     * An empty list is refused, not answered as a deletion of nothing.
+     */
+    public function test_delete_rules_refuses_an_empty_list(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $cohort = $this->getDataGenerator()->create_cohort();
+        $rule = new rule(0, (object) ['name' => 'Kept', 'cohortid' => $cohort->id]);
+        $rule->save();
+
+        $response = $this->call_delete([]);
+        $this->assertTrue($response['error']);
+        $this->assertSame('invalidparameter', $response['exception']->errorcode);
+        $this->assertTrue($DB->record_exists(rule::TABLE, ['id' => $rule->get('id')]));
+
+        // The control: the same call naming the rule deletes it.
+        $this->assertFalse($this->call_delete([(int) $rule->get('id')])['error']);
+        $this->assertFalse($DB->record_exists(rule::TABLE, ['id' => $rule->get('id')]));
+    }
+
+    /**
+     * A rule named twice is deleted once, with one event.
+     */
+    public function test_delete_rules_deduplicates(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $cohort = $this->getDataGenerator()->create_cohort();
+        $rule = new rule(0, (object) ['name' => 'Twice', 'cohortid' => $cohort->id]);
+        $rule->save();
+        $other = new rule(0, (object) ['name' => 'Once', 'cohortid' => $this->getDataGenerator()->create_cohort()->id]);
+        $other->save();
+
+        $sink = $this->redirectEvents();
+        $response = $this->call_delete([(int) $rule->get('id'), (int) $rule->get('id'), (int) $other->get('id')]);
+        $this->assertFalse($response['error'], json_encode($response['exception'] ?? null));
+
+        $deleted = array_filter($sink->get_events(), fn($event) => $event instanceof \tool_dynamic_cohorts\event\rule_deleted);
+        $ids = array_map(fn($event) => (int) $event->other['ruleid'], array_values($deleted));
+        sort($ids);
+        $expected = [(int) $rule->get('id'), (int) $other->get('id')];
+        sort($expected);
+        $this->assertSame($expected, $ids);
+        $this->assertFalse($DB->record_exists(rule::TABLE, ['id' => $rule->get('id')]));
+        $this->assertFalse($DB->record_exists(rule::TABLE, ['id' => $other->get('id')]));
+    }
 }
