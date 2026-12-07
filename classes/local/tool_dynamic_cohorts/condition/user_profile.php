@@ -295,7 +295,11 @@ class user_profile extends condition_base {
                 return true;
             }
 
-            return !array_key_exists($configuredfield, $this->get_fields_info());
+            if (!array_key_exists($configuredfield, $this->get_fields_info())) {
+                return true;
+            }
+
+            return !$this->is_known_operator();
         }
 
         return false;
