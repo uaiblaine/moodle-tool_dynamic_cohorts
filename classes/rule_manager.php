@@ -158,6 +158,9 @@ class rule_manager {
         $lock = self::get_save_lock();
 
         try {
+            // The conditions first: the loop check must not answer about a cohort the user may not name.
+            condition_manager::validate_form($formdata, $storedrule);
+
             $targets = rule_graph::submitted_targets($formdata, $storedrule);
             if (rule_graph::closes_cycle((int) ($formdata->id ?? 0), (int) $formdata->cohortid, $targets)) {
                 throw new moodle_exception('rulecycle', 'tool_dynamic_cohorts');

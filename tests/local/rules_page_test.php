@@ -320,6 +320,39 @@ final class rules_page_test extends \advanced_testcase {
     }
 
     /**
+     * The report reads no rule for a viewer it will refuse: core builds it before asking can_view().
+     */
+    public function test_report_reads_no_rule_before_access_is_decided(): void {
+        $refusals = 0;
+        // The statements one build runs, as the DML layer prints them. Core builds the report
+        // (initialise()) and then refuses it (validate()) in its constructor.
+        $statements = function () use (&$refusals): string {
+            global $DB;
+            ob_start();
+            $DB->set_debug(true);
+            try {
+                system_report_factory::create(rules::class, $this->contexts['system'], 'tool_dynamic_cohorts');
+            } catch (\core_reportbuilder\exception\report_access_exception $exception) {
+                $refusals++;
+            } finally {
+                $DB->set_debug(false);
+            }
+            return (string) ob_get_clean();
+        };
+        // The rules table itself, not the conditions table (tool_dynamic_cohorts_c).
+        $rulestable = '/' . preg_quote($GLOBALS['DB']->get_prefix(), '/') . 'tool_dynamic_cohorts\b/';
+
+        // The control: a build the page admits reads the rules.
+        $this->setAdminUser();
+        $this->assertMatchesRegularExpression($rulestable, $statements());
+
+        // The manager of A may not view the system page: refused, without reading a rule.
+        $this->setUser($this->manager);
+        $this->assertDoesNotMatchRegularExpression($rulestable, $statements());
+        $this->assertSame(1, $refusals);
+    }
+
+    /**
      * The context column names where each rule was written; its filter is offered at the system level only.
      */
     public function test_report_context_column(): void {

@@ -160,6 +160,32 @@ class condition_manager {
     }
 
     /**
+     * Refuse the conditions a rule save submits, before the save writes or checks anything else.
+     *
+     * The checks {@see process_form()} makes inside the save's transaction, made first and
+     * without writing, so a condition the user may not write is refused as such: no later check
+     * (the loop check of {@see rule_manager::process_form()}) answers about a cohort or any
+     * other referent outside the user's scope. process_form() makes them again on what it writes.
+     *
+     * @param \stdClass $formdata Data received from rule_form.
+     * @param rule|null $rule The stored rule being edited, or null for a new one.
+     * @throws moodle_exception When a submitted or kept condition is refused; nothing is written.
+     */
+    public static function validate_form(\stdClass $formdata, ?rule $rule): void {
+        // The scope of the cohort the rule will fill, as process_form() reads it from the saved rule.
+        $scope = rule_access::condition_scope(rule_access::context_for_cohort((int) ($formdata->cohortid ?? 0)));
+        $stored = $rule !== null ? $rule->get_condition_records() : [];
+
+        if (!empty($formdata->isconditionschanged)) {
+            self::process_condition_json((string) ($formdata->conditionjson ?? ''), $stored, $scope);
+        } else if ($scope !== null) {
+            foreach ($stored as $condition) {
+                self::check_condition_scope($condition, $scope);
+            }
+        }
+    }
+
+    /**
      * Process conditions for submitted rule.
      *
      * @param rule $rule Rule instance/
