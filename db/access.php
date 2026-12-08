@@ -37,10 +37,16 @@ $capabilities = [
      * explicitly downloadable. The same data is reachable through the web services in
      * db/services.php. Without the flag the Define roles screen offers no warning when it is
      * granted to a non-admin role. Core's precedent for the same exposure is
-     * moodle/user:viewalldetails. Archetypes stay empty on purpose: admin-only by default.
+     * moodle/user:viewalldetails.
+     *
+     * RISK_CONFIG and RISK_XSS (taken from upstream catalyst#198): a cohort can carry course
+     * enrolments (enrol_cohort) and roles (tool_cohortroles), so whoever writes the rules decides
+     * who receives them, the reason core flags moodle/role:assign with RISK_XSS. The plugin's own
+     * output stays escaped or cleaned ({@see \tool_dynamic_cohorts\condition_manager::description_html()}).
+     * Archetypes stay empty on purpose: admin-only by default.
      */
     'tool/dynamic_cohorts:manage' => [
-        'riskbitmask' => RISK_PERSONAL,
+        'riskbitmask' => RISK_CONFIG | RISK_PERSONAL | RISK_XSS,
         'captype' => 'write',
         'contextlevel' => CONTEXT_COURSECAT,
         'archetypes' => [
