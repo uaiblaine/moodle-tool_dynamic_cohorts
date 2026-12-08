@@ -102,6 +102,23 @@ fixes, and from a full re-sweep of the result.
 
 ### Upstream
 
+Synced with upstream `MOODLE_404_STABLE` at 0357211 (catalyst#198, upstream `v2026112601`).
+$plugin->version = 2026100512 re-reads the capability's risks. Every other upstream hunk was
+already here or is superseded on this branch.
+
+- `tool/dynamic_cohorts:manage` now carries `RISK_CONFIG` and `RISK_XSS` beside `RISK_PERSONAL`,
+  as upstream's does: a cohort can carry enrolments and roles, so a rule decides who receives them.
+- The capability check upstream adds to both fragment callbacks was already here, in the context
+  of the rule's cohort rather than the system context only (upstream's check would refuse a
+  category manager). Upstream's `lib_test` is not taken: `rule_access_test` covers both callbacks
+  for system and category managers.
+- Upstream turns condition descriptions into plain text (category name unescaped, tag names
+  joined by commas, a newline in the broken cohort membership description, a `pre-line` cell).
+  This fork keeps them as HTML cleaned by `condition_manager::description_html()`, with the
+  category name escaped and tags as badges, so those hunks and their test assertions do not apply.
+- The coding style fixes (`db/tasks.php`, `user_custom_profile_test`, `rule_manager_test`) were
+  already here. The `$plugin->requires` raise only concerns upstream's multi-version branch.
+
 Synced with upstream `MOODLE_404_STABLE` at 52885e9 (catalyst#192, catalyst#193, upstream
 `v2026112600`). Nothing in the tree changes: every upstream hunk was already here or is
 superseded on this branch.
