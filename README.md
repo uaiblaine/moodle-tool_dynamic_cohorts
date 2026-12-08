@@ -335,8 +335,10 @@ the cohort it fills, and it also needs `moodle/cohort:assign` there (see
 [Managing rules in a course category](#managing-rules-in-a-course-category)). It carries
 `RISK_PERSONAL`: the matching users report lists the users a rule matches anywhere on the site, and
 can be downloaded. At the system level it shows their username, email address and ID number; in a
-category, only the identity fields core shows the viewer there. No role holds it by default, so it
-is admin-only until granted explicitly.
+category, only the identity fields core shows the viewer there. It also carries `RISK_CONFIG` and
+`RISK_XSS`: a cohort can carry course enrolments (cohort sync) and roles (cohort roles), so whoever
+writes the rules decides who receives them. No role holds it by default, so it is admin-only until
+granted explicitly.
 
 # Privacy
 
