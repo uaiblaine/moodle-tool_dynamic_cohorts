@@ -9,6 +9,8 @@ Entries below cover the fork only; upstream history lives in that repository.
 
 ## [Unreleased]
 
+$plugin->version = 2026100514: a clearer refusal when a broken rule is enabled.
+
 $plugin->version = 2026100513: the fixes of an audit of 2026-12-23 (DC1-DC16) and the upgrade step
 that repairs what failed rule deletions left behind. Four of them change which users existing rules match, so
 **cohorts change on the first cron run after the upgrade**, and cohort enrolment sync follows them:
@@ -110,6 +112,8 @@ fixes, and from a full re-sweep of the result.
 
 ### Fixed
 
+- Enabling a broken rule says that a broken rule cannot be enabled. With debugging off it said only "Invalid parameter
+  value detected".
 - A rule whose users cannot be found keeps its cohort's members, as the README and the alert promise. A
   condition that threw or a database error read as "matches nobody" and removed every member, and so
   did a condition that broke between the check and the query. The two reads a run needs are now made, and

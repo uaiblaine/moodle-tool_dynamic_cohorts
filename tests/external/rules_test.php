@@ -180,22 +180,38 @@ final class rules_test extends externallib_advanced_testcase {
     }
 
     /**
-     * Test exception is thrown trying to toggle a broken rule
+     * A broken rule is not enabled, and the message says why with debugging off too: the page shows only the message.
      */
     public function test_exception_toggle_status_on_broken_rule(): void {
+        global $DB;
+
         $this->resetAfterTest();
         $this->setAdminUser();
-
-        $rule = new rule(0, (object)['name' => 'Test rule 1']);
+        set_debugging(DEBUG_NONE);
+        $rule = new rule(0, (object) ['name' => 'Test rule 1']);
         $rule->set('broken', 1);
         $rule->save();
+        (new condition(0, (object) ['ruleid' => $rule->get('id'), 'classname' => 'test', 'sortorder' => 0]))->save();
+        $toggle = function () use ($rule): array {
+            $_POST['sesskey'] = sesskey();
+            return \core_external\external_api::call_external_function(
+                'tool_dynamic_cohorts_toggle_rule_status',
+                ['ruleid' => (int) $rule->get('id')],
+                true
+            );
+        };
+        $enabled = fn(): int => (int) $DB->get_field(rule::TABLE, 'enabled', ['id' => $rule->get('id')], MUST_EXIST);
 
-        $this->expectException(\invalid_parameter_exception::class);
-        $this->expectExceptionMessage(
-            get_string('cannotenablebrokenrule', 'tool_dynamic_cohorts') . ' ID: ' . $rule->get('id')
-        );
+        $response = $toggle();
+        $this->assertTrue($response['error']);
+        $this->assertSame(get_string('cannotenablebrokenrule', 'tool_dynamic_cohorts'), $response['exception']->message);
+        $this->assertSame('cannotenablebrokenrule', $response['exception']->errorcode);
+        $this->assertSame(0, $enabled());
 
-        rules::toggle_status($rule->get('id'));
+        // The control: the same rule, no longer broken, is enabled.
+        $DB->set_field(rule::TABLE, 'broken', 0, ['id' => $rule->get('id')]);
+        $this->assertFalse($toggle()['error']);
+        $this->assertSame(1, $enabled());
     }
 
     /**
