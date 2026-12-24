@@ -304,7 +304,8 @@ final class user_profile_interests_test extends \advanced_testcase {
 
         $this->assertArrayHasKey('tags_operator', $condition->config_form_validate(['tags' => [$id]]));
         $this->assertArrayHasKey('tags_operator', $condition->config_form_validate(['tags' => [$id], 'tags_operator' => '1<b>']));
-        $this->assertSame([], $condition->config_form_validate(['tags' => [$id], 'tags_operator' => condition_base::TEXT_CONTAINS]));
+        $good = ['tags' => [$id], 'tags_operator' => condition_base::TEXT_CONTAINS];
+        $this->assertSame([], $condition->config_form_validate($good));
 
         $this->assertTrue($this->get_condition(['tags' => [$id]])->is_broken());
         $this->assertFalse($this->get_condition(['tags' => [$id], 'tags_operator' => condition_base::TEXT_CONTAINS])->is_broken());
