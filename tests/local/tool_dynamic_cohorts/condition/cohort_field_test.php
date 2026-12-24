@@ -669,4 +669,40 @@ final class cohort_field_test extends \advanced_testcase {
         $this->assertTrue($this->get_condition($config($offered . 'abc'))->is_broken());
         $this->assertTrue($this->get_condition($config(99))->is_broken());
     }
+
+    /**
+     * A cohort date outside a 32-bit integer is compared, and a date left off is not a past one.
+     */
+    public function test_get_sql_data_far_and_unset_dates(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $datefield = $this->create_cohort_custom_field('datefield', 'date');
+        $datefieldname = cohort_field::CUSTOM_FIELD_PREFIX . $datefield->get('shortname');
+
+        $userids = [];
+        foreach (['past' => -2208988800, 'far future' => 2398291200, 'unset' => 0] as $name => $date) {
+            $cohort = $this->getDataGenerator()->create_cohort(['customfield_datefield' => $date]);
+            $DB->set_field('customfield_data', 'value', $date, ['fieldid' => $datefield->get('id'), 'instanceid' => $cohort->id]);
+            $userids[$name] = (int) $this->getDataGenerator()->create_user()->id;
+            cohort_add_member($cohort->id, $userids[$name]);
+        }
+
+        $matching = function (int $operator, bool $missing) use ($DB, $datefieldname, $userids): array {
+            $sql = $this->get_condition([
+                'cohort_field_operator' => cohort_field::OPERATOR_IS_MEMBER_OF,
+                'cohort_field_field' => $datefieldname,
+                $datefieldname . '_operator' => $operator,
+                $datefieldname . '_value' => 0,
+            ] + ($missing ? [$datefieldname . '_include_missing_data' => 1] : []))->get_sql();
+            $select = "SELECT u.id FROM {user} u {$sql->get_join()} WHERE {$sql->get_where()}";
+            $matched = array_map('intval', $DB->get_fieldset_sql($select, $sql->get_params()));
+            return array_keys(array_intersect($userids, $matched));
+        };
+
+        $this->assertSame(['past'], $matching(condition_base::DATE_IN_THE_PAST, false));
+        $this->assertSame(['far future'], $matching(condition_base::DATE_IN_THE_FUTURE, false));
+        $this->assertSame(['past', 'unset'], $matching(condition_base::DATE_IN_THE_PAST, true));
+    }
 }

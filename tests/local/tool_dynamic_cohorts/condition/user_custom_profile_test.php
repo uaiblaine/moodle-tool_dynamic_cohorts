@@ -444,4 +444,65 @@ final class user_custom_profile_test extends \advanced_testcase {
         ]);
         $this->assertTrue($condition->is_broken());
     }
+
+    /**
+     * Dates outside a 32-bit integer are compared, and a date the user left off is not a past one.
+     *
+     * Core stores 0 for an optional date left off, and shows it as not set.
+     */
+    public function test_get_sql_data_far_and_unset_dates(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $field = $this->add_user_profile_field('contractend', 'datetime', ['param1' => 1900, 'param2' => 2050]);
+        $dates = [
+            'far past' => gmmktime(0, 0, 0, 1, 1, 1900),
+            'before 1970' => gmmktime(0, 0, 0, 1, 1, 1960),
+            'past' => time() - YEARSECS,
+            'far future' => gmmktime(0, 0, 0, 12, 31, 2045),
+            'unset' => 0,
+            'missing' => null,
+        ];
+        $userids = [];
+        foreach ($dates as $name => $date) {
+            $userids[$name] = (int) $this->getDataGenerator()->create_user()->id;
+            if ($date !== null) {
+                $DB->insert_record('user_info_data', ['userid' => $userids[$name], 'fieldid' => $field->id, 'data' => $date]);
+            }
+        }
+
+        $matching = function (int $operator, int $value = 0, int $missing = 0) use ($DB, $field, $userids): array {
+            $fieldname = 'profile_field_' . $field->shortname;
+            $sql = $this->get_condition([
+                'profilefield' => $fieldname,
+                $fieldname . '_operator' => $operator,
+                $fieldname . '_value' => $value,
+                'include_missing_data' => $missing,
+            ])->get_sql();
+            $select = "SELECT u.id FROM {user} u {$sql->get_join()} WHERE {$sql->get_where()}";
+            $matched = array_map('intval', $DB->get_fieldset_sql($select, $sql->get_params()));
+            return array_keys(array_intersect($userids, $matched));
+        };
+
+        $future = gmmktime(0, 0, 0, 1, 1, 2040);
+        $past = ['far past', 'before 1970', 'past'];
+        $this->assertSame($past, $matching(condition_base::DATE_IN_THE_PAST));
+        $this->assertSame($past, $matching(condition_base::DATE_IS_BEFORE, $future));
+        $this->assertSame(['far future'], $matching(condition_base::DATE_IN_THE_FUTURE));
+        $this->assertSame(['far future'], $matching(condition_base::DATE_IS_AFTER, $future));
+        $this->assertSame(
+            ['before 1970', 'past', 'far future'],
+            $matching(condition_base::DATE_IS_AFTER, gmmktime(0, 0, 0, 1, 1, 1950))
+        );
+        $this->assertSame(['far past', 'before 1970', 'past', 'far future'], $matching(condition_base::TEXT_IS_NOT_EMPTY));
+        $this->assertSame(['unset', 'missing'], $matching(condition_base::TEXT_IS_EMPTY));
+
+        // The "Include users with missing data" option takes the date left off as well as the one never stored.
+        $this->assertSame(array_merge($past, ['unset', 'missing']), $matching(condition_base::DATE_IN_THE_PAST, 0, 1));
+        // The operator "is not empty" says itself that a date left off does not match.
+        $this->assertSame(
+            ['far past', 'before 1970', 'past', 'far future', 'missing'],
+            $matching(condition_base::TEXT_IS_NOT_EMPTY, 0, 1)
+        );
+    }
 }

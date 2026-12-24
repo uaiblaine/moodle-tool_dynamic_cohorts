@@ -17,8 +17,13 @@
 namespace tool_dynamic_cohorts\local\tool_dynamic_cohorts\condition;
 
 use tool_dynamic_cohorts\condition_base;
+use tool_dynamic_cohorts\fixtures\database_spy;
 use tool_dynamic_cohorts\rule;
 use PHPUnit\Framework\Attributes\CoversClass;
+
+defined('MOODLE_INTERNAL') || die();
+
+require_once(__DIR__ . '/../../../fixtures/database_spy.php');
 
 /**
  * Unit tests for cohort membership condition class.
@@ -428,5 +433,41 @@ final class cohort_membership_test extends \advanced_testcase {
         );
         $this->assertTrue($stored($other)->is_broken());
         $this->assertFalse($stored($plain)->is_broken());
+    }
+
+    /**
+     * Checking and describing the condition reads the cohorts it names, never every cohort of the site.
+     */
+    public function test_only_the_configured_cohorts_are_read(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $cohorts = [];
+        for ($i = 0; $i < 10; $i++) {
+            $cohorts[] = $this->getDataGenerator()->create_cohort(['name' => "Cohort {$i}"]);
+        }
+        $condition = $this->get_condition([
+            'cohort_membership_operator' => cohort_membership::OPERATOR_IS_MEMBER_OF,
+            'cohort_membership_value' => [(string) $cohorts[3]->id, (string) $cohorts[7]->id],
+        ]);
+
+        $spy = new database_spy($DB);
+        $real = $GLOBALS['DB'];
+        $GLOBALS['DB'] = $spy;
+        try {
+            $broken = $condition->is_broken();
+            $description = $condition->get_config_description();
+        } finally {
+            $GLOBALS['DB'] = $real;
+        }
+        $this->assertFalse($broken);
+        $this->assertStringContainsString('Cohort 3 OR Cohort 7', $description);
+        $this->assertSame(2, $spy->most_rows('cohort'));
+
+        // A cohort another plugin has since claimed is not one a condition may name; this plugin's own is.
+        $DB->set_field('cohort', 'component', 'tool_dynamic_cohorts', ['id' => $cohorts[3]->id]);
+        $this->assertFalse($condition->is_broken());
+        $DB->set_field('cohort', 'component', 'enrol_other', ['id' => $cohorts[3]->id]);
+        $this->assertTrue($condition->is_broken());
     }
 }

@@ -223,8 +223,49 @@ class user_profile_interests extends condition_base {
         }
 
         // Not a list of tag ids, or a missing or unknown operator: get_sql() cannot read it.
-        return empty(self::positive_ids($data['tags'] ?? null))
-            || !self::is_offered_int($data['tags_operator'] ?? null, $this->get_tag_operators());
+        if (
+            empty(self::positive_ids($data['tags'] ?? null))
+            || !self::is_offered_int($data['tags_operator'] ?? null, $this->get_tag_operators())
+        ) {
+            return true;
+        }
+
+        // A tag deleted or merged into another: its id would match nobody, or everybody when negated.
+        return !empty($this->get_missing_tags());
+    }
+
+    /**
+     * Configured tags that no longer exist.
+     *
+     * Read from {tag}, not {tag_instance}: a tag nobody carries for now is still there. Core's nightly
+     * tag task deletes one that is not standard, and it then counts as missing like any other, since
+     * the same word typed later is a new tag with a new id.
+     *
+     * @return int[]
+     */
+    private function get_missing_tags(): array {
+        global $DB;
+
+        $ids = $this->get_configured_tags();
+        if (empty($ids)) {
+            return [];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($ids);
+        $existing = array_map('intval', $DB->get_fieldset_select('tag', 'id', "id {$insql}", $params));
+        return array_values(array_diff($ids, $existing));
+    }
+
+    /**
+     * Human readable description of the broken condition: the missing tags.
+     *
+     * @return string
+     */
+    public function get_broken_description(): string {
+        $missing = $this->get_missing_tags();
+        if (empty($missing)) {
+            return parent::get_broken_description();
+        }
+        return implode(', ', array_map(fn(int $id): string => get_string('missingtag', 'tool_dynamic_cohorts', $id), $missing));
     }
 
     /**

@@ -31,6 +31,9 @@ use tool_dynamic_cohorts\condition_sql;
  * @license     http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class hostile_condition extends condition_base {
+    /** @var int Calls of is_broken() in this test, for 'breakafter'. */
+    public static $brokencalls = 0;
+
     /**
      * Condition name.
      *
@@ -59,7 +62,7 @@ class hostile_condition extends condition_base {
     }
 
     /**
-     * Listed users, or a \TypeError when 'throwsql' is set.
+     * Listed users, a \TypeError when 'throwsql' is set, or SQL the database refuses when 'badsql' is.
      *
      * @return condition_sql
      * @throws \TypeError When the config data says so.
@@ -70,6 +73,9 @@ class hostile_condition extends condition_base {
         if (!empty($this->get_config_data()['throwsql'])) {
             throw new \TypeError('Hostile fixture get_sql()');
         }
+        if (!empty($this->get_config_data()['badsql'])) {
+            return new condition_sql('', 'u.nosuchcolumn = 1', []);
+        }
         $userids = $this->get_config_data()['userids'] ?? [];
         if (empty($userids)) {
             return new condition_sql('', '1=0', []);
@@ -79,20 +85,31 @@ class hostile_condition extends condition_base {
     }
 
     /**
-     * The configured description, unescaped.
+     * The configured description, unescaped, or a \TypeError when 'throwdescription' is set.
      *
      * @return string
+     * @throws \TypeError When the config data says so.
      */
     public function get_config_description(): string {
+        if (!empty($this->get_config_data()['throwdescription'])) {
+            throw new \TypeError('Hostile fixture get_config_description()');
+        }
         return (string) ($this->get_config_data()['description'] ?? 'Hostile fixture');
     }
 
     /**
-     * Broken when 'broken' is set; get_broken_description() stays the base one.
+     * Broken when 'broken' is set, or from the call after 'breakafter' calls on, as when what it names is deleted.
+     *
+     * The base get_broken_description() stays.
      *
      * @return bool
      */
     public function is_broken(): bool {
+        self::$brokencalls++;
+        $breakafter = (int) ($this->get_config_data()['breakafter'] ?? 0);
+        if ($breakafter > 0 && self::$brokencalls > $breakafter) {
+            return true;
+        }
         return !empty($this->get_config_data()['broken']);
     }
 

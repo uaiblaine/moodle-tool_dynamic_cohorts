@@ -38,6 +38,14 @@ use PHPUnit\Framework\Attributes\DataProvider;
 #[CoversClass(\tool_dynamic_cohorts\rule_manager::class)]
 final class rule_manager_test extends \advanced_testcase {
     /**
+     * Give the site its event observers back: core's own reset leaves replaced ones for one more test.
+     */
+    protected function tearDown(): void {
+        \core\event\manager::phpunit_reset();
+        parent::tearDown();
+    }
+
+    /**
      * Get condition instance for testing.
      *
      * @param string $classname Class name.
@@ -1080,5 +1088,122 @@ final class rule_manager_test extends \advanced_testcase {
         // Get the users again and check that cache is reset.
         rule_manager::get_matching_users($rule);
         $this->assertSame(1, $cache->get($rule->get('id')));
+    }
+
+    /**
+     * The number the rules page shows is computed again after a few minutes, also for a disabled rule.
+     */
+    public function test_matching_users_count_expires(): void {
+        $this->resetAfterTest();
+        $this->getDataGenerator()->create_user(['username' => 'match1']);
+        $rule = new rule(0, (object) ['name' => 'Disabled', 'cohortid' => $this->getDataGenerator()->create_cohort()->id]);
+        $rule->save();
+        $condition = user_profile::get_instance(0, (object) ['ruleid' => $rule->get('id'), 'sortorder' => 1]);
+        $condition->set_config_data([
+            'profilefield' => 'username',
+            'username_operator' => condition_base::TEXT_STARTS_WITH,
+            'username_value' => 'match',
+        ]);
+        $condition->get_record()->save();
+
+        $this->assertEquals(1, rule_manager::get_matching_users_count($rule));
+        $this->getDataGenerator()->create_user(['username' => 'match2']);
+        // The control: within its life the cached number is the answer.
+        $this->assertEquals(1, rule_manager::get_matching_users_count($rule));
+
+        $now = new \ReflectionProperty(\core_cache\cache::class, 'now');
+        $before = \core_cache\cache::now(true);
+        $now->setValue(null, $before + HOURSECS);
+        try {
+            $this->assertEquals(2, rule_manager::get_matching_users_count($rule));
+        } finally {
+            $now->setValue(null, $before);
+        }
+    }
+
+    /**
+     * A save clears the caches again once it is committed: a reader may have stored the old rows meanwhile.
+     */
+    public function test_a_save_and_a_deletion_purge_after_the_commit(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $this->preventResetByRollback();
+        $cohort = $this->getDataGenerator()->create_cohort();
+        $names = ['rulesconditions', 'conditionrecords'];
+
+        /* Core runs a buffered event as the transaction commits, after the last write inside it: what
+           this stores is what another request that read the old rows would. */
+        foreach ([rule_created::class, rule_deleted::class] as $eventname) {
+            \core\event\manager::phpunit_replace_observers([[
+                'eventname' => '\\' . $eventname,
+                'callback' => [self::class, 'store_stale_rows'],
+                'internal' => false,
+            ]]);
+            self::$stalestored = 0;
+            if ($eventname === rule_created::class) {
+                $rule = rule_manager::process_form((object) ['name' => 'Test', 'cohortid' => $cohort->id, 'description' => '',
+                    'conditionjson' => '', 'bulkprocessing' => 0, 'realtime' => 1,
+                    'operator' => rule_manager::CONDITIONS_OPERATOR_AND]);
+            } else {
+                rule_manager::delete_rule($rule);
+            }
+            $this->assertSame(1, self::$stalestored, 'The premise: the old rows were stored after the last write.');
+            foreach ($names as $name) {
+                $this->assertFalse(cache::make('tool_dynamic_cohorts', $name)->get('stale'), "{$name}, {$eventname}");
+            }
+        }
+    }
+
+    /**
+     * A save and a deletion go by the stored conditions, whatever the cache holds.
+     */
+    public function test_a_save_and_a_deletion_read_the_stored_conditions(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $cohort = $this->getDataGenerator()->create_cohort();
+        $rule = new rule(0, (object) ['name' => 'Test', 'cohortid' => $cohort->id]);
+        $rule->save();
+
+        // Written past this process's caches, as another node writes it.
+        $warm = function () use ($DB, $rule): int {
+            $DB->delete_records(condition::TABLE, ['ruleid' => $rule->get('id')]);
+            cache::make('tool_dynamic_cohorts', 'conditionrecords')->purge();
+            $this->assertSame([], $rule->get_condition_records());
+            $id = (int) $DB->insert_record(condition::TABLE, (object) ['ruleid' => $rule->get('id'), 'sortorder' => 0,
+                'classname' => 'gone', 'configdata' => '{}', 'usermodified' => 0, 'timecreated' => 0, 'timemodified' => 0]);
+            $this->assertSame([], $rule->get_condition_records(), 'The premise: the cached list is the old one.');
+            return $id;
+        };
+
+        $id = $warm();
+        $formdata = fn(bool $changed): \stdClass => (object) ['id' => $rule->get('id'), 'name' => 'Test', 'description' => '',
+            'cohortid' => $cohort->id, 'bulkprocessing' => 0, 'realtime' => 1, 'isconditionschanged' => $changed,
+            'operator' => rule_manager::CONDITIONS_OPERATOR_AND,
+            'conditionjson' => json_encode([['id' => $id, 'classname' => 'gone', 'sortorder' => 0, 'configdata' => '{}']])];
+        rule_manager::process_form($formdata(true));
+        $this->assertEquals([$id], array_values($DB->get_fieldset(condition::TABLE, 'id', ['ruleid' => $rule->get('id')])));
+
+        // Its class does not exist, so the saved rule is broken: decided on the stored condition too.
+        $warm();
+        $this->assertTrue(rule_manager::process_form($formdata(false))->is_broken());
+
+        $warm();
+        rule_manager::delete_rule(new rule($rule->get('id')));
+        $this->assertSame(0, $DB->count_records(condition::TABLE));
+    }
+
+    /** @var int How many times {@see self::store_stale_rows()} ran. */
+    private static $stalestored = 0;
+
+    /**
+     * Observer that stores old rows in the plugin's caches, as a request that read them before a commit does.
+     */
+    public static function store_stale_rows(): void {
+        self::$stalestored++;
+        foreach (['rulesconditions', 'conditionrecords'] as $name) {
+            cache::make('tool_dynamic_cohorts', $name)->set('stale', ['old']);
+        }
     }
 }
