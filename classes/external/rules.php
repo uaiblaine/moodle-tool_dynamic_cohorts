@@ -160,8 +160,8 @@ class rules extends external_api {
      *
      * @param int $ruleid Rule ID.
      * @return array
-     * @throws invalid_parameter_exception When the rule is broken (it is disabled then) or gone.
-     * @throws \moodle_exception When a rule with no conditions would be enabled.
+     * @throws invalid_parameter_exception When the rule is gone.
+     * @throws \moodle_exception When the rule is broken (it is disabled then), or has no conditions and would be enabled.
      */
     private static function toggle_locked(int $ruleid): array {
         [$rule, $context] = self::require_rule($ruleid);
@@ -172,11 +172,9 @@ class rules extends external_api {
             $rule->save();
             rule_updated::create(['context' => $context, 'other' => ['ruleid' => $rule->get('id')]])->trigger();
 
-            /* The lang string, not a hardcoded English literal: this message reaches the
-               user through Notification.exception in amd/src/manage_rules.js. */
-            throw new invalid_parameter_exception(
-                get_string('cannotenablebrokenrule', 'tool_dynamic_cohorts') . ' ID: ' . $ruleid
-            );
+            /* Not an invalid_parameter_exception: that one shows its text only with debugging on, and the message
+               reaches the user through Notification.exception in amd/src/manage_rules.js. */
+            throw new \moodle_exception('cannotenablebrokenrule', 'tool_dynamic_cohorts');
         }
 
         $newvalue = (int) !$rule->is_enabled();
