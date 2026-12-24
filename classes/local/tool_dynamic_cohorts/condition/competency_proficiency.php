@@ -518,17 +518,15 @@ class competency_proficiency extends condition_base {
     }
 
     /**
-     * Whether the one-course source names a course that no longer exists.
+     * Whether the one-course source names a course that no longer exists or is being deleted.
      *
      * @return bool
      */
     protected function is_course_missing(): bool {
-        global $DB;
-
         if ($this->get_int('source', self::SOURCE_GLOBAL) !== self::SOURCE_COURSE) {
             return false;
         }
-        return !$DB->record_exists('course', ['id' => $this->get_int('courseid', 0)]);
+        return !self::get_existing_course($this->get_int('courseid', 0));
     }
 
     /**

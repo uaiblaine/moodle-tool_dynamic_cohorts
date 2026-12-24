@@ -116,13 +116,26 @@ class rule extends persistent {
         $conditions = $cache->get($key);
 
         if ($conditions === false) {
-            $conditions = [];
-            foreach (condition::get_records(['ruleid' => $this->get('id')], 'sortorder') as $condition) {
-                $conditions[$condition->get('id')] = $condition;
-            }
+            $conditions = $this->read_condition_records();
             $cache->set($key, $conditions);
         }
 
+        return $conditions;
+    }
+
+    /**
+     * Get the condition records for that rule as they are stored now, past the cache.
+     *
+     * For what writes on the strength of them: processing, a save, a deletion, enabling the rule. The
+     * cache may hold what another node has since changed ({@see rule_manager::process_rule()}).
+     *
+     * @return condition[]
+     */
+    public function read_condition_records(): array {
+        $conditions = [];
+        foreach (condition::get_records(['ruleid' => $this->get('id')], 'sortorder') as $condition) {
+            $conditions[$condition->get('id')] = $condition;
+        }
         return $conditions;
     }
 
@@ -168,13 +181,14 @@ class rule extends persistent {
      * Return if the rule is broken.
      *
      * @param bool $checkconditions If false, only DB state will be checked, otherwise conditions state will be checked.
+     * @param condition[]|null $conditions The conditions to check; null for the rule's cached ones.
      * @return bool
      */
-    public function is_broken(bool $checkconditions = false): bool {
+    public function is_broken(bool $checkconditions = false, ?array $conditions = null): bool {
         if ($checkconditions) {
             $broken = false;
 
-            foreach ($this->get_condition_records() as $condition) {
+            foreach ($conditions ?? $this->get_condition_records() as $condition) {
                 $instance = condition_base::get_instance(0, $condition->to_record());
                 if (!$instance || $instance->is_broken()) {
                     $broken = true;
@@ -240,11 +254,15 @@ class rule extends persistent {
      * lock; persistent::save() would write every field back, undoing a save that moved the rule to
      * another cohort meanwhile. A rule not stored yet is saved whole, as before.
      *
+     * usermodified stays too: on an event the current user is whoever fired it, not somebody who
+     * updated the rule, and the privacy provider finds and exports rules by that column. A save stamps
+     * its author itself, before it marks the rule.
+     *
      * @param array $fields Values keyed by field name.
      * @return void
      */
     private function write_flags(array $fields): void {
-        global $DB, $USER;
+        global $DB;
 
         foreach ($fields as $name => $value) {
             $this->set($name, $value);
@@ -254,9 +272,18 @@ class rule extends persistent {
             return;
         }
 
-        $DB->update_record(self::TABLE, (object) (['id' => $this->get('id'), 'timemodified' => time(),
-            'usermodified' => (int) ($USER->id ?? 0)] + $fields));
+        $DB->update_record(self::TABLE, (object) (['id' => $this->get('id'), 'timemodified' => time()] + $fields));
         $this->after_update(true);
+    }
+
+    /**
+     * Forget everything cached about the rules, and one rule's count of matching users.
+     *
+     * @param int $ruleid The rule that changed.
+     */
+    public static function purge_caches(int $ruleid): void {
+        cache_helper::purge_by_event('ruleschanged');
+        cache::make('tool_dynamic_cohorts', 'matchinguserscount')->delete($ruleid);
     }
 
     /**
@@ -284,7 +311,6 @@ class rule extends persistent {
      * @param bool $result
      */
     protected function after_update($result) {
-        cache_helper::purge_by_event('ruleschanged');
-        cache::make('tool_dynamic_cohorts', 'matchinguserscount')->delete($this->get('id'));
+        self::purge_caches((int) $this->get('id'));
     }
 }

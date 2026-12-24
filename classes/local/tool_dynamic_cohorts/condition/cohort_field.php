@@ -522,7 +522,8 @@ class cohort_field extends condition_base {
                 $cohortwhere = $fieldwhere;
 
                 if ($this->should_include_missing_data()) {
-                    $cohortwhere .= " OR $fieldstable.instanceid IS NULL";
+                    $cohortwhere .= " OR $fieldstable.instanceid IS NULL"
+                        . $this->get_unset_date_sql($datatype, $fieldstable, $dbcolumn);
                 }
 
                 // The subquery prevents sql_cast_char2int from running on text values stored by other fields in the same column.

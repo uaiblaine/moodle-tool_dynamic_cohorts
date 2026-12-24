@@ -91,7 +91,8 @@ classes/
   rule_manager.php                 rule CRUD, matching, and process_rule() — the
                                    add/remove engine, bulk and non-bulk
   condition_manager.php            condition CRUD + build_sql_data(), which fuses
-                                   every condition into ONE statement
+                                   every condition into ONE statement and leaves out
+                                   deleted, guest and unconfirmed users
   condition_base.php               abstract base every condition extends
   condition_sql.php                the (join, where, params) triple + the alias
                                    generators that keep params from colliding
@@ -147,6 +148,15 @@ amd/src/competency_selector.js     AJAX transport of the competency condition's 
   builds it. A chunk whose batch insert failed is replayed through `cohort_add_member()`,
   which raises its own events, so it must skip that loop; the help string says all this.
 
+- **Nothing is written until the rule has been evaluated whole.** `process_rule()` reads the stored
+  row and conditions (`rule::read_condition_records()`, never the caches: a purge does not reach
+  another process's static copies), reads both differences (`read_membership_changes()`), asks
+  `is_broken()` again, and only then writes, re-reading the row before each chunk
+  (`is_unchanged()`), and before it marks the rule broken (`break_processed_rule()`, never
+  `mark_broken()` directly) or keeps its count. An empty match set is not a failure and a failure
+  is not an empty match set: `get_matching_users()` returns `[]` for both, so never remove
+  anybody on its answer. Upstream's engine still does; keep this one on a sync.
+
 - **`releasemembers` deletes rows directly too.** `cohort_manager::unmanage_cohort()`
   empties `{cohort_members}` with no events when the setting is on. Deleting a rule
   therefore empties its cohort silently.
@@ -161,7 +171,9 @@ amd/src/competency_selector.js     AJAX transport of the competency condition's 
   condition's referent disappears (course, role, cohort, tag, profile field),
   `is_broken()` must return true — `build_sql_data()` then short-circuits the whole
   rule to `1=0` rather than matching everyone. When adding a condition, write the broken
-  case first.
+  case first. A course is gone from the moment core marks it (`condition_base::get_existing_course()`):
+  its enrolments, roles and completions go one by one before its row. `{course}.deletioninprogress`
+  exists on 5.3 only; the 5.2 and 5.1 branches need the `before_course_deleted` hook instead.
 
 - **A condition's JOIN must be neutral; only its WHERE may filter.** `build_sql_data()`
   concatenates every join unconditionally and combines only the WHERE fragments with the
@@ -193,9 +205,11 @@ amd/src/competency_selector.js     AJAX transport of the competency condition's 
 - **`simpledata => true` on `rulesconditions` / `conditionrecords` is deliberate**, even
   though they hold persistent objects rather than scalars. Dropping it was tried and
   reverted: it makes static acceleration clone on every get — on the wildcard observer's
-  hot path — and fixes nothing, because the only mutation of a cached rule
-  (`mark_broken()`) writes through to the database in the same call. Two tests pin the
-  identity semantics the flag provides.
+  hot path — and fixes nothing, because a cached rule changes only through `mark_broken()`,
+  which writes through to the database in the same call, and `process_rule()`, which brings it
+  up to date with its row. Two tests pin the identity semantics the flag provides. A copy can
+  still be older than the row, so these caches choose what to process or show and never decide a
+  write.
 
 ## Testing notes
 

@@ -99,7 +99,11 @@ Conditions are simple predicates which assert something about a user in the syst
 * Course not completed (if a user has not completed a course).
 * User created time (time since a user was created).
 * User custom profile fields (text, menu, checkbox, date and time, and autocomplete types are supported).
-* User enrolment (if a user is enrolled into a course).
+  A date the user left off is not set: it is neither before nor after another date, nor in the past.
+  "Include users with missing data" adds those users to a comparison of dates.
+* User enrolment (if a user is enrolled into a course). Only an active enrolment counts, by core's own
+  test: the enrolment and its method are enabled in the course, it has started and it has not ended. No
+  event marks the start or the end of an enrolment, so cron applies them, not real-time processing.
 * User last login (time since a user last logged in).
 * User role (if a user has a role in a given context)
 * User standard profile fields (e.g. first name, last name, username, auth method and etc).
@@ -114,6 +118,12 @@ Rules are what determine if a user will be added or removed from a cohort. A rul
 3. A logical operator to be applied for conditions (OR/AND)
 
 For users to be added to the cohort specified by a rule, they must match all of rule's conditions (logical operator AND) or any of rule's conditions (logical operator OR). 
+
+A rule never matches the guest account or an account that has not confirmed its email address, which
+core's cohort page does not offer either. An account confirmed later joins on the next cron run.
+
+A rule needs at least one condition to be enabled, and an enabled rule left without conditions changes
+nobody's membership.
 
 **NB:** A cohort can be managed by _one and only one_ rule. This is to prevent rules competing over users in a cohort (e.g., to avoid situations where Rule A wants users a, b, c to be in a cohort, but Rule B wants to remove user c from the same cohort). 
 
@@ -130,12 +140,14 @@ There is also a global admin setting that allows administrator to enable or disa
 
 ### Broken rules
 
-A condition breaks when what it names is gone: a deleted course, role, cohort, profile field,
-competency or learning plan template, or, for a condition written in a course category, something
+A condition breaks when what it names is gone: a deleted course (from the moment its deletion begins),
+role, cohort, profile field, tag (deleted, or merged into another), competency or learning plan
+template, or, for a condition written in a course category, something
 since moved or hidden outside that category. Some conditions also refuse a setup that cannot work,
 such as a cohort membership condition on the rule's own cohort, or a learning plan template whose
 cohort sync fills the rule's own cohort. The rule is then marked broken and disabled, and it keeps
-its current members: cron and real-time processing skip it rather than match everyone or no one.
+its current members: cron and real-time processing skip it rather than match everyone or no one. The
+same happens when finding the rule's users fails, for example on a database error.
 The rule's conditions say what is wrong; fix or remove the condition, save and enable the rule.
 
 When a rule becomes broken, its managers are told: the site administrators and everyone holding
@@ -172,10 +184,14 @@ changing.
 4. Press the "Save changes" button
 
 You will be directed to the manage rules page where you can review your rule before enabling it by clicking the eye.
+The number of matching users shown there is at most five minutes old.
 
 **Note:** It is important to review your new rule to make sure it is configured properly. Consider carefully how many users are affected by the rule (displayed in the table) before enabling it. For rules operating on large sets of users see [rule processing options](#rule-processing-options)
 
 Any subsequent edits to a rule will disable it and require you to review and re-enable it.
+
+Disabling, editing or deleting a rule also stops a run in progress, at its next group of writes (100
+users, or 10,000 with bulk processing). The changes the run had made stay.
 
 ## Managing rules in a course category
 

@@ -235,7 +235,7 @@ class course_completed extends condition_base {
         global $DB;
 
         // Check course exists.
-        if (!$course = $DB->get_record('course', ['id' => $this->get_courseid_value()])) {
+        if (!$course = self::get_existing_course($this->get_courseid_value())) {
             return get_string('missingcourse', 'tool_dynamic_cohorts');
         }
 
@@ -314,7 +314,7 @@ class course_completed extends condition_base {
             }
 
             // Check course exists.
-            if (!$course = $DB->get_record('course', ['id' => $this->get_courseid_value()])) {
+            if (!$course = self::get_existing_course($this->get_courseid_value())) {
                 return true;
             }
 

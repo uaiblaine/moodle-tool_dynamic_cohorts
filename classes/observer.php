@@ -44,6 +44,10 @@ class observer {
     /**
      * Process the real-time rules that use the given conditions for the user an event is about.
      *
+     * The rules found and their conditions may be cached copies, which only choose what to process:
+     * {@see rule_manager::process_rule()} reads the stored rule again. A rule the cached list lacks is
+     * left to the scheduled run.
+     *
      * A rule is processed at most once per event, however many of its condition classes
      * subscribe to the event, and only when one of its conditions finds the event relevant
      * ({@see condition_base::is_relevant_event()}).
@@ -108,7 +112,7 @@ class observer {
                 return true;
             }
             /* A condition that throws counts as relevant too: processing then reports the failure
-               and marks the rule broken ({@see rule_manager::get_matching_users()}). Left to escape, a
+               and marks the rule broken ({@see rule_manager::process_rule()}). Left to escape, a
                \TypeError would abort the request that fired the event, since core catches only
                \Exception from observers. */
             try {
