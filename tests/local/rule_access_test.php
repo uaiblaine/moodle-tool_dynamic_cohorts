@@ -213,7 +213,8 @@ final class rule_access_test extends \advanced_testcase {
         $this->setUser($this->noassign);
         $this->assert_refused(fn() => $this->call_rule_service($service, (int) $this->rules['a1']->get('id')));
 
-        // The controls: allowed in A and in its subcategory A1. The rules are on, since one with no conditions can only be switched off.
+        // The controls: allowed in A and in its subcategory A1.
+        // The rules are on: one with no conditions can only be switched off.
         $this->setUser($this->manager);
         foreach (['a1', 'a'] as $key) {
             $this->rules[$key]->set('enabled', 1);
