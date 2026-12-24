@@ -152,9 +152,10 @@ amd/src/competency_selector.js     AJAX transport of the competency condition's 
   row and conditions (`rule::read_condition_records()`, never the caches: a purge does not reach
   another process's static copies), reads both differences (`read_membership_changes()`), asks
   `is_broken()` again, and only then writes, re-reading the row before each chunk
-  (`is_unchanged()`). An empty match set is not a failure and a failure is not an empty match set:
-  `get_matching_users()` returns `[]` for both, so never remove anybody on its answer. Upstream's
-  engine still does; keep this one on a sync.
+  (`is_unchanged()`), and before it marks the rule broken (`break_processed_rule()`, never
+  `mark_broken()` directly) or keeps its count. An empty match set is not a failure and a failure
+  is not an empty match set: `get_matching_users()` returns `[]` for both, so never remove
+  anybody on its answer. Upstream's engine still does; keep this one on a sync.
 
 - **`releasemembers` deletes rows directly too.** `cohort_manager::unmanage_cohort()`
   empties `{cohort_members}` with no events when the setting is on. Deleting a rule

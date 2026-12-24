@@ -127,7 +127,8 @@ fixes, and from a full re-sweep of the result.
   another node (DC5), and an event could act on a rule another request had cached during a save (DC9);
   the caches are also cleared again after a save or a deletion commits.
 - Disabling, editing, moving or deleting a rule stops the run in progress at its next group of writes. It went on
-  to the end, filling a cohort the rule had been moved off (DC6).
+  to the end, filling a cohort the rule had been moved off (DC6). What such a run found about the old rule no longer
+  marks the edited one broken, and the number it counted, or the rules page counted, is not shown for the edited one.
 - A processing run lets the database work out who joins and who leaves, instead of loading every matching user
   and every member: a rule with several hundred thousand users ran out of memory and never completed (DC7).
 - A cohort membership condition reads only the cohorts it names. It read and formatted every cohort of the site

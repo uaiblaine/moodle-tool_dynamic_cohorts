@@ -438,7 +438,10 @@ class rule_manager {
 
         try {
             $result = $DB->get_record_sql($sql . $sqldata->get_join() . ' WHERE ' . $sqldata->get_where(), $sqldata->get_params());
-            $matchinguserscache->set($rule->get('id'), $result->cnt);
+            // Not kept for a rule edited meanwhile: the save has cleared the count, and this one is the old rule's.
+            if (self::is_unchanged($rule->to_record())) {
+                $matchinguserscache->set($rule->get('id'), $result->cnt);
+            }
 
             return $result->cnt;
         } catch (\Exception $exception) {
@@ -495,7 +498,7 @@ class rule_manager {
         }
 
         if ($rule->is_broken(true, $conditions)) {
-            $rule->mark_broken(rule::BROKEN_CONDITION);
+            self::break_processed_rule($rule, $stored, rule::BROKEN_CONDITION);
             return;
         }
 
@@ -503,28 +506,31 @@ class rule_manager {
 
         $cohort = $DB->get_record('cohort', ['id' => $cohortid]);
         if (!$cohort) {
-            $rule->mark_broken(rule::BROKEN_MISSING_COHORT);
+            self::break_processed_rule($rule, $stored, rule::BROKEN_MISSING_COHORT);
             return;
         }
 
         try {
             [$userstoadd, $userstodelete] = self::read_membership_changes($rule, $conditions, $userid);
         } catch (\Throwable $exception) {
-            self::trigger_matching_failed_event($rule, $exception->getMessage());
-            $rule->mark_broken(rule::BROKEN_MATCHING_FAILED);
+            self::break_processed_rule($rule, $stored, rule::BROKEN_MATCHING_FAILED, $exception->getMessage());
             return;
         }
 
         /* Asked again after the reads: a course, tag or cohort a condition names may have gone since the
            check above, and the matches read meanwhile then say nothing about the users. */
         if (($userstoadd || $userstodelete) && $rule->is_broken(true, $conditions)) {
-            $rule->mark_broken(rule::BROKEN_CONDITION);
+            self::break_processed_rule($rule, $stored, rule::BROKEN_CONDITION);
             return;
         }
 
         if (empty($userid)) {
             // The members the rule leaves the cohort with are its matches: no need to count them in a third query.
             $members = $DB->count_records('cohort_members', ['cohortid' => $cohortid]);
+            // Not kept for a rule edited during the reads: the save has cleared the count, and this one is the old rule's.
+            if (!self::is_unchanged($stored)) {
+                return;
+            }
             cache::make('tool_dynamic_cohorts', 'matchinguserscount')
                 ->set($rule->get('id'), $members + count($userstoadd) - count($userstodelete));
         }
@@ -539,7 +545,7 @@ class rule_manager {
                 $records = [];
                 foreach ($chunk as $addeduserid) {
                     // Claimed before the chunk is written; the replay below writes the same rows.
-                    if (!self::claim_membership_write($rule, $addeduserid)) {
+                    if (!self::claim_membership_write($rule, $stored, $addeduserid)) {
                         return;
                     }
                     $record = new \stdClass();
@@ -586,7 +592,7 @@ class rule_manager {
                     return;
                 }
                 foreach ($userids as $removeduserid) {
-                    if (!self::claim_membership_write($rule, $removeduserid)) {
+                    if (!self::claim_membership_write($rule, $stored, $removeduserid)) {
                         return;
                     }
                 }
@@ -607,7 +613,7 @@ class rule_manager {
                     return;
                 }
                 foreach ($chunk as $addeduserid) {
-                    if (!self::claim_membership_write($rule, $addeduserid)) {
+                    if (!self::claim_membership_write($rule, $stored, $addeduserid)) {
                         return;
                     }
                     cohort_add_member($cohortid, $addeduserid);
@@ -619,7 +625,7 @@ class rule_manager {
                     return;
                 }
                 foreach ($chunk as $removeduserid) {
-                    if (!self::claim_membership_write($rule, $removeduserid)) {
+                    if (!self::claim_membership_write($rule, $stored, $removeduserid)) {
                         return;
                     }
                     cohort_remove_member($cohortid, $removeduserid);
@@ -696,11 +702,12 @@ class rule_manager {
      * Whether a rule is still stored as it was when its processing began.
      *
      * Asked before every chunk of writes: a long run would otherwise go on for a rule since disabled,
-     * edited, deleted or pointed at another cohort, and fill the cohort it was released from. Read
+     * edited, deleted or pointed at another cohort, and fill the cohort it was released from. Asked too
+     * before the rule is marked broken or its count kept, which would land on the edited rule. Read
      * from the table, since a cache may hold the old rule. Processing takes no lock, so a change is
      * noticed at the next chunk, not at the next write.
      *
-     * @param \stdClass $stored The {tool_dynamic_cohorts} record read when the processing began.
+     * @param \stdClass $stored The {tool_dynamic_cohorts} record as it was read.
      * @return bool
      */
     private static function is_unchanged(\stdClass $stored): bool {
@@ -720,6 +727,27 @@ class rule_manager {
     }
 
     /**
+     * Mark the rule being processed broken, unless it changed since the processing began.
+     *
+     * What the run found is about the rule it read. Marking goes by the id, so without this it would
+     * disable the rule a manager has just corrected, and alert its managers about it.
+     *
+     * @param rule $rule The rule.
+     * @param \stdClass $stored The {tool_dynamic_cohorts} record read when the processing began.
+     * @param string $reason One of rule::BROKEN_REASONS.
+     * @param string|null $error What to report in the log, null for nothing.
+     */
+    private static function break_processed_rule(rule $rule, \stdClass $stored, string $reason, ?string $error = null): void {
+        if (!self::is_unchanged($stored)) {
+            return;
+        }
+        if ($error !== null) {
+            self::trigger_matching_failed_event($rule, $error);
+        }
+        $rule->mark_broken($reason);
+    }
+
+    /**
      * Claim one membership write of a rule for a user, or stop the rule.
      *
      * Every write process_rule() makes asks here first ({@see membership_write_guard}). The first
@@ -727,21 +755,22 @@ class rule_manager {
      * its managers; later refusals stay quiet. A refused write is not made, and nothing after it.
      *
      * @param rule $rule The rule writing.
+     * @param \stdClass $stored The {tool_dynamic_cohorts} record read when the processing began.
      * @param int $userid The user whose membership it writes.
      * @return bool Whether the write may be made.
      */
-    private static function claim_membership_write(rule $rule, int $userid): bool {
+    private static function claim_membership_write(rule $rule, \stdClass $stored, int $userid): bool {
         $ruleid = (int) $rule->get('id');
         if (membership_write_guard::allow($ruleid, $userid)) {
             return true;
         }
 
         if (membership_write_guard::stop($ruleid)) {
-            self::trigger_matching_failed_event($rule, get_string('membershiploop', 'tool_dynamic_cohorts', (object) [
+            $error = get_string('membershiploop', 'tool_dynamic_cohorts', (object) [
                 'limit' => membership_write_guard::LIMIT,
                 'userid' => $userid,
-            ]));
-            $rule->mark_broken(rule::BROKEN_CYCLE);
+            ]);
+            self::break_processed_rule($rule, $stored, rule::BROKEN_CYCLE, $error);
         }
 
         return false;

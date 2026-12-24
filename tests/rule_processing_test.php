@@ -20,10 +20,13 @@ use core\event\cohort_member_added;
 use core\event\cohort_member_removed;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use tool_dynamic_cohorts\event\matching_failed;
 use tool_dynamic_cohorts\fixtures\database_spy;
 use tool_dynamic_cohorts\fixtures\hostile_condition;
 use tool_dynamic_cohorts\fixtures\testable_observer;
+use tool_dynamic_cohorts\local\membership_write_guard;
 use tool_dynamic_cohorts\local\tool_dynamic_cohorts\condition\cohort_membership;
+use tool_dynamic_cohorts\task\notify_rule_broken;
 use tool_dynamic_cohorts\task\process_rule;
 
 defined('MOODLE_INTERNAL') || die();
@@ -412,16 +415,20 @@ final class rule_processing_test extends \advanced_testcase {
     }
 
     /**
-     * How a run writes, and in which direction.
+     * How a run writes, in which direction, and for whom.
      *
      * @return array
      */
     public static function write_path_provider(): array {
         return [
-            'add, one by one' => [0, true],
-            'remove, one by one' => [0, false],
-            'add, in bulk' => [1, true],
-            'remove, in bulk' => [1, false],
+            'add, one by one, whole rule' => [0, true, false],
+            'remove, one by one, whole rule' => [0, false, false],
+            'add, in bulk, whole rule' => [1, true, false],
+            'remove, in bulk, whole rule' => [1, false, false],
+            'add, one by one, one user' => [0, true, true],
+            'remove, one by one, one user' => [0, false, true],
+            'add, in bulk, one user' => [1, true, true],
+            'remove, in bulk, one user' => [1, false, true],
         ];
     }
 
@@ -430,12 +437,14 @@ final class rule_processing_test extends \advanced_testcase {
      *
      * @param int $bulk 1 for bulk processing.
      * @param bool $add Whether the run adds a member (else it removes one).
+     * @param bool $oneuser Whether to process one user, as an event does.
      */
     #[DataProvider('write_path_provider')]
-    public function test_a_rule_disabled_during_the_read_writes_nothing(int $bulk, bool $add): void {
+    public function test_a_rule_disabled_during_the_read_writes_nothing(int $bulk, bool $add, bool $oneuser): void {
         global $DB;
 
         $users = $this->users(1);
+        $userid = $oneuser ? $users[0] : null;
         $rule = $this->rule_with(['userids' => $add ? $users : []], $add ? [] : $users, $bulk);
         $cohortid = (int) $rule->get('cohortid');
 
@@ -446,13 +455,169 @@ final class rule_processing_test extends \advanced_testcase {
                 $real->set_field(rule::TABLE, 'enabled', 0, ['id' => $rule->get('id')]);
             }
         };
-        $this->with_spy($spy, fn() => rule_manager::process_rule($rule));
+        $this->with_spy($spy, fn() => rule_manager::process_rule($rule, $userid));
         $this->assertSame($add ? [] : $users, $this->members($cohortid));
 
         // The control: enabled again and left alone, it writes.
         $DB->set_field(rule::TABLE, 'enabled', 1, ['id' => $rule->get('id')]);
-        rule_manager::process_rule($rule);
+        rule_manager::process_rule($rule, $userid);
         $this->assertSame($add ? $users : [], $this->members($cohortid));
+    }
+
+    /**
+     * What a run finds wrong with a rule, and the read during which the rule is edited.
+     *
+     * @return array
+     */
+    public static function stale_verdict_provider(): array {
+        return [
+            'the database refuses the SQL' => [['badsql' => 1], 'get_recordset_sql', null],
+            'a condition breaks during the reads' => [['breakafter' => 1], 'get_recordset_sql', null],
+            'a condition was broken already' => [['broken' => 1], 'get_records', condition::TABLE],
+            'the cohort is gone' => [[], 'get_record', 'cohort'],
+        ];
+    }
+
+    /**
+     * A run whose rule is edited meanwhile does not mark the edited rule broken: it judged the old one.
+     *
+     * @param array $configdata Config data of the condition.
+     * @param string $method The database call before which the edit is stored.
+     * @param string|null $table The table that call reads, null for any.
+     */
+    #[DataProvider('stale_verdict_provider')]
+    public function test_a_rule_edited_during_the_read_is_not_marked_broken(
+        array $configdata,
+        string $method,
+        ?string $table
+    ): void {
+        global $DB;
+
+        [$member, $other] = $this->users(2);
+
+        foreach ([true, false] as $edited) {
+            hostile_condition::$brokencalls = 0;
+            $rule = $this->rule_with($configdata + ['userids' => [$other]], [$member]);
+            if ($table === 'cohort') {
+                $DB->delete_records('cohort', ['id' => $rule->get('cohortid')]);
+            }
+            $spy = $edited ? $this->editing_spy($rule, $method, $table) : new database_spy($DB);
+            $sink = $this->redirectEvents();
+            $this->with_spy($spy, fn() => rule_manager::process_rule($rule));
+            $failures = array_filter($sink->get_events(), fn($event) => $event instanceof matching_failed);
+            $sink->close();
+
+            // Without the edit, the control, the same run does mark the rule and alerts its managers.
+            $this->assertSame([$member], $this->members((int) $rule->get('cohortid')));
+            $this->assertSame($edited ? 0 : 1, (int) $DB->get_field(rule::TABLE, 'broken', ['id' => $rule->get('id')]));
+            $this->assertCount($edited ? 0 : 1, \core\task\manager::get_adhoc_tasks(notify_rule_broken::class));
+            $this->assertCount(!$edited && isset($configdata['badsql']) ? 1 : 0, $failures);
+        }
+    }
+
+    /**
+     * The number of users the old conditions match is not kept for a rule edited while they were counted.
+     *
+     * @param bool $page Whether the rules page counts (else a run does).
+     */
+    #[DataProvider('count_provider')]
+    public function test_a_rule_edited_during_the_read_keeps_no_count(bool $page): void {
+        global $DB;
+
+        $users = $this->users(2);
+        $cache = \cache::make('tool_dynamic_cohorts', 'matchinguserscount');
+        $count = $page ? rule_manager::get_matching_users_count(...) : rule_manager::process_rule(...);
+
+        $rule = $this->rule_with(['userids' => $users]);
+        $spy = $this->editing_spy($rule, $page ? 'get_record_sql' : 'get_recordset_sql');
+        $this->with_spy($spy, fn() => $count($rule));
+        $this->assertNull($spy->before, 'The premise: the rule was edited.');
+        $this->assertFalse($cache->get($rule->get('id')));
+
+        // The control: left alone, the number is kept.
+        $control = $this->rule_with(['userids' => $users]);
+        $count($control);
+        $this->assertSame(2, (int) $cache->get($control->get('id')));
+    }
+
+    /**
+     * Who counts the users a rule matches.
+     *
+     * @return array
+     */
+    public static function count_provider(): array {
+        return ['a run' => [false], 'the rules page' => [true]];
+    }
+
+    /**
+     * A rule edited after its last check is not marked broken for the writes the old one made.
+     */
+    public function test_a_rule_edited_before_the_write_limit_is_not_marked_broken(): void {
+        global $DB;
+
+        $users = $this->users(2);
+        \core\event\manager::phpunit_replace_observers([[
+            'eventname' => '\\' . cohort_member_added::class,
+            'callback' => [self::class, 'on_membership'],
+        ]]);
+
+        foreach ([true, false] as $edited) {
+            $rule = $this->rule_with(['userids' => $users]);
+            // With the first user in, whichever it is, nobody has a write left.
+            self::$onmembership = function () use ($rule, $users, $edited): void {
+                foreach ($users as $userid) {
+                    while (membership_write_guard::allow((int) $rule->get('id'), $userid)) {
+                        continue;
+                    }
+                }
+                if ($edited) {
+                    $this->edit($rule);
+                }
+            };
+            rule_manager::process_rule($rule);
+
+            // Without the edit, the control, reaching the limit does mark the rule.
+            $this->assertCount(1, $this->members((int) $rule->get('cohortid')));
+            $this->assertSame($edited ? 0 : 1, (int) $DB->get_field(rule::TABLE, 'broken', ['id' => $rule->get('id')]));
+            $this->assertTrue(membership_write_guard::is_stopped((int) $rule->get('id')));
+        }
+    }
+
+    /**
+     * Leave a rule as another request's save does: disabled, and with nothing cached.
+     *
+     * @param rule $rule The rule.
+     */
+    private function edit(rule $rule): void {
+        global $DB;
+
+        $DB->update_record(rule::TABLE, (object) [
+            'id' => $rule->get('id'),
+            'enabled' => 0,
+            'timemodified' => time() + MINSECS,
+        ]);
+        rule::purge_caches((int) $rule->get('id'));
+    }
+
+    /**
+     * A spy that edits a rule just before a database call.
+     *
+     * @param rule $rule The rule.
+     * @param string $method The call.
+     * @param string|null $table The table it reads, null for any.
+     * @return database_spy
+     */
+    private function editing_spy(rule $rule, string $method, ?string $table = null): database_spy {
+        global $DB;
+
+        $spy = new database_spy($DB);
+        $spy->before = function (string $called, array $arguments) use ($spy, $rule, $method, $table): void {
+            if ($called === $method && ($table === null || $arguments[0] === $table)) {
+                $spy->before = null;
+                $this->edit($rule);
+            }
+        };
+        return $spy;
     }
 
     /**
