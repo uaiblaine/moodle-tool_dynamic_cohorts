@@ -1,2 +1,5 @@
 # EK: a one-by-one remove is written without asking the membership write guard.
-s{\n                if \(\!self::claim_membership_write\(\$rule, \(int\) \$user->userid\)\) \{\n                    return;\n                \}\n}{\n}s;
+s{                    if \(\!self\:\:claim_membership_write\(\$rule\, \$removeduserid\)\) \{
+                        return\;
+                    \}
+                    cohort_remove_member\(}{                    cohort_remove_member(}s;

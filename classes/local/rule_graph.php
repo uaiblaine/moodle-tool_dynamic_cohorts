@@ -117,7 +117,7 @@ class rule_graph {
                 }
             }
         } else if ($rule !== null) {
-            foreach ($rule->get_condition_records() as $condition) {
+            foreach ($rule->read_condition_records() as $condition) {
                 if (self::is_membership((string) $condition->get('classname'))) {
                     $configs[] = (string) $condition->get('configdata');
                 }

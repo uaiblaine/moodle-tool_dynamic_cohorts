@@ -17,6 +17,9 @@
 namespace tool_dynamic_cohorts\external;
 
 use externallib_advanced_testcase;
+use tool_dynamic_cohorts\condition;
+use tool_dynamic_cohorts\fixtures\database_spy;
+use tool_dynamic_cohorts\fixtures\hostile_condition;
 use tool_dynamic_cohorts\rule;
 use PHPUnit\Framework\Attributes\CoversClass;
 
@@ -24,6 +27,8 @@ defined('MOODLE_INTERNAL') || die();
 
 global $CFG;
 require_once($CFG->dirroot . '/webservice/tests/helpers.php');
+require_once(__DIR__ . '/../fixtures/database_spy.php');
+require_once(__DIR__ . '/../fixtures/hostile_condition.php');
 
 /**
  * Tests for matching users external APIs .
@@ -202,6 +207,7 @@ final class rules_test extends externallib_advanced_testcase {
 
         $rule = new rule(0, (object)['name' => 'Test rule 1']);
         $rule->save();
+        (new condition(0, (object) ['ruleid' => $rule->get('id'), 'classname' => 'test', 'sortorder' => 0]))->save();
 
         $this->assertFalse($rule->is_enabled());
 
@@ -212,6 +218,45 @@ final class rules_test extends externallib_advanced_testcase {
         rules::toggle_status($rule->get('id'));
         $rule = rule::get_record(['id' => $rule->get('id')]);
         $this->assertFalse($rule->is_enabled());
+    }
+
+    /**
+     * A rule with no conditions cannot be enabled: it would match nobody and empty its cohort.
+     */
+    public function test_toggle_status_refuses_a_rule_without_conditions(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $rule = new rule(0, (object) ['name' => 'Empty']);
+        $rule->save();
+        $toggle = function () use ($rule): array {
+            $_POST['sesskey'] = sesskey();
+            return \core_external\external_api::call_external_function(
+                'tool_dynamic_cohorts_toggle_rule_status',
+                ['ruleid' => (int) $rule->get('id')],
+                true
+            );
+        };
+        $enabled = fn(): int => (int) $DB->get_field(rule::TABLE, 'enabled', ['id' => $rule->get('id')], MUST_EXIST);
+
+        // Warm, so the refusal cannot come from a cached list that is empty for another reason.
+        $this->assertSame([], $rule->get_condition_records());
+        $response = $toggle();
+        $this->assertTrue($response['error']);
+        $this->assertSame('cannotenableemptyrule', $response['exception']->errorcode);
+        $this->assertSame(0, $enabled());
+
+        // The control: with a condition it is enabled. Written as another node would, past this process's caches.
+        $DB->insert_record(condition::TABLE, (object) ['ruleid' => $rule->get('id'), 'classname' => 'test', 'sortorder' => 0,
+            'configdata' => '{}', 'usermodified' => 0, 'timecreated' => 0, 'timemodified' => 0]);
+        $this->assertFalse($toggle()['error']);
+        $this->assertSame(1, $enabled());
+
+        // One already enabled with no conditions can still be disabled.
+        $DB->delete_records(condition::TABLE, ['ruleid' => $rule->get('id')]);
+        $this->assertFalse($toggle()['error']);
+        $this->assertSame(0, $enabled());
     }
 
     /**
@@ -277,5 +322,95 @@ final class rules_test extends externallib_advanced_testcase {
         $this->assertSame($expected, $ids);
         $this->assertFalse($DB->record_exists(rule::TABLE, ['id' => $rule->get('id')]));
         $this->assertFalse($DB->record_exists(rule::TABLE, ['id' => $other->get('id')]));
+    }
+
+    /**
+     * A rule on a managed cohort, holding one condition of the hostile fixture.
+     *
+     * @param array $configdata Config data of the condition.
+     * @return rule
+     */
+    private function managed_rule(array $configdata): rule {
+        global $DB;
+
+        $cohort = $this->getDataGenerator()->create_cohort();
+        $DB->set_field('cohort', 'component', 'tool_dynamic_cohorts', ['id' => $cohort->id]);
+        $rule = new rule(0, (object) ['name' => 'Managed', 'cohortid' => $cohort->id]);
+        $rule->save();
+        (new condition(0, (object) ['ruleid' => $rule->get('id'), 'classname' => hostile_condition::class,
+            'configdata' => json_encode($configdata), 'sortorder' => 0]))->save();
+        return $rule;
+    }
+
+    /**
+     * A condition whose description throws does not stop its rule from being deleted.
+     */
+    public function test_delete_rules_survives_a_throwing_description(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $rule = $this->managed_rule(['throwdescription' => 1]);
+
+        $sink = $this->redirectEvents();
+        $response = $this->call_delete([(int) $rule->get('id')]);
+        $this->assertFalse($response['error'], json_encode($response['exception'] ?? null));
+
+        $this->assertFalse($DB->record_exists(rule::TABLE, ['id' => $rule->get('id')]));
+        $this->assertFalse($DB->record_exists(condition::TABLE, ['ruleid' => $rule->get('id')]));
+        $this->assertSame('', $DB->get_field('cohort', 'component', ['id' => $rule->get('cohortid')], MUST_EXIST));
+        // The event says what is known without the class: its name and the stored config.
+        $events = array_filter($sink->get_events(), fn($event) => $event instanceof \tool_dynamic_cohorts\event\condition_deleted);
+        $event = reset($events);
+        $this->assertSame(hostile_condition::class, $event->other['name']);
+        $this->assertSame('{"throwdescription":1}', $event->other['description']);
+    }
+
+    /**
+     * A deletion that fails half way leaves every rule of the list, its conditions and its cohort as they were.
+     */
+    public function test_delete_rules_that_fails_deletes_nothing(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        // Otherwise the test's own transaction is the outermost one and nothing is rolled back here.
+        $this->preventResetByRollback();
+        $first = $this->managed_rule([]);
+        $second = $this->managed_rule([]);
+        $ids = [(int) $first->get('id'), (int) $second->get('id')];
+
+        $deleted = 0;
+        $spy = new database_spy($DB);
+        $spy->before = function (string $method, array $arguments) use (&$deleted): void {
+            if ($method === 'delete_records' && $arguments[0] === condition::TABLE && ++$deleted === 2) {
+                throw new \dml_write_exception('Refused by the test');
+            }
+        };
+        $real = $GLOBALS['DB'];
+        $GLOBALS['DB'] = $spy;
+        try {
+            $response = $this->call_delete($ids);
+        } finally {
+            $GLOBALS['DB'] = $real;
+        }
+        $this->assertTrue($response['error']);
+        $this->assertSame(2, $deleted, 'The premise: the first rule was deleted before the failure.');
+
+        foreach ([$first, $second] as $rule) {
+            $this->assertTrue($DB->record_exists(rule::TABLE, ['id' => $rule->get('id')]));
+            $this->assertTrue($DB->record_exists(condition::TABLE, ['ruleid' => $rule->get('id')]));
+            $this->assertSame(
+                'tool_dynamic_cohorts',
+                $DB->get_field('cohort', 'component', ['id' => $rule->get('cohortid')], MUST_EXIST)
+            );
+        }
+
+        // The control: the same call without the failure deletes both and frees their cohorts.
+        $response = $this->call_delete($ids);
+        $this->assertFalse($response['error'], json_encode($response['exception'] ?? null));
+        $this->assertSame(0, $DB->count_records(rule::TABLE));
+        $this->assertSame(0, $DB->count_records(condition::TABLE));
+        $this->assertFalse($DB->record_exists('cohort', ['component' => 'tool_dynamic_cohorts']));
     }
 }

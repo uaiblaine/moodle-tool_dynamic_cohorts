@@ -95,6 +95,33 @@ class cohort_membership extends condition_base {
     }
 
     /**
+     * The configured cohorts that exist and that a condition may name, from the scope when there is one.
+     *
+     * The cohorts of {@see self::get_all_cohorts()}, but only the configured ones: this is asked every
+     * time a rule is processed, on every cohort event.
+     *
+     * @return \stdClass[] Records with id, name and contextid, keyed by id.
+     */
+    private function get_configured_cohort_records(): array {
+        global $DB;
+
+        $ids = $this->get_configured_cohorts();
+        if (empty($ids)) {
+            return [];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($ids, SQL_PARAMS_NAMED, condition_sql::generate_param_alias());
+        [$ownersql, $ownerparams] = self::nameable_cohorts_sql('c');
+        $where = "c.id {$insql} AND {$ownersql}";
+        $params += $ownerparams;
+        if ($this->scope !== null) {
+            [$scopesql, $scopeparams] = self::scoped_cohorts_sql('c', $this->scope);
+            $where .= " AND {$scopesql}";
+            $params += $scopeparams;
+        }
+        return $DB->get_records_sql("SELECT c.id, c.name, c.contextid FROM {cohort} c WHERE {$where}", $params);
+    }
+
+    /**
      * Set the scope, and forget a cohort list built for another one.
      *
      * @param \core\context|null $scope Course category context, or null when unscoped.
@@ -261,8 +288,9 @@ class cohort_membership extends condition_base {
         $operator = $this->get_operators()[self::int_value($this->get_operator_value())] ?? '';
 
         // Names carry the escaped spelling already; a missing cohort's id is escaped for {{{description}}} too.
-        $cohorts = array_map(function ($cohortid) {
-            return $this->get_all_cohorts()[$cohortid] ?? s((string) $cohortid);
+        $records = $this->get_configured_cohort_records();
+        $cohorts = array_map(function ($cohortid) use ($records) {
+            return isset($records[$cohortid]) ? cohort_manager::get_formatted_name($records[$cohortid]) : s((string) $cohortid);
         }, $this->get_configured_cohorts());
 
         $cohorts = implode(' ' . get_string('or', 'tool_dynamic_cohorts') . ' ', $cohorts);
@@ -374,10 +402,8 @@ class cohort_membership extends condition_base {
         }
 
         // Check if configured cohort is still exist.
-        foreach ($this->get_configured_cohorts() as $cohortid) {
-            if (!array_key_exists($cohortid, $this->get_all_cohorts())) {
-                return true;
-            }
+        if (count($this->get_configured_cohort_records()) !== count($this->get_configured_cohorts())) {
+            return true;
         }
         // Check if rule manages one of the configured cohorts.
         if ($this->is_using_rule_cohort()) {

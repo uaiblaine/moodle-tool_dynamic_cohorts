@@ -447,15 +447,51 @@ trait fields_trait {
     }
 
     /**
+     * SQL reading a stored date, kept as text, as a number.
+     *
+     * 64 bits wide: a date before 14 December 1901 or after 19 January 2038 does not fit in 32, and
+     * core's sql_cast_char2int() casts to a 32-bit integer on PostgreSQL, where one such date would
+     * make the whole statement fail.
+     *
+     * @param string $column Qualified column.
+     * @return string
+     */
+    private static function cast_date(string $column): string {
+        global $DB;
+
+        return $DB->get_dbfamily() === 'postgres' ? "CAST({$column} AS BIGINT)" : $DB->sql_cast_char2int($column, true);
+    }
+
+    /**
+     * SQL adding the dates left off to "include missing data", beside a comparison with a date.
+     *
+     * Core stores 0 for an optional date left off, so {@see self::get_date_sql()} leaves it out of the
+     * comparisons and it counts as missing here. The "is empty" operators read it themselves.
+     *
+     * @param string $datatype Field data type.
+     * @param string $tablealias Alias for a table.
+     * @param string $fieldname Field name.
+     * @return string SQL starting with OR, or an empty string.
+     */
+    protected function get_unset_date_sql(string $datatype, string $tablealias, string $fieldname): string {
+        $dates = [self::FIELD_DATA_TYPE_DATE, self::FIELD_DATA_TYPE_DATETIME];
+        $emptiness = [self::TEXT_IS_EMPTY, self::TEXT_IS_NOT_EMPTY];
+        if (!in_array($datatype, $dates, true) || in_array($this->get_operator_value(), $emptiness)) {
+            return '';
+        }
+        return ' OR ' . self::cast_date("$tablealias.$fieldname") . ' = 0';
+    }
+
+    /**
      * Get SQL data for date type fields.
+     *
+     * The comparisons leave out 0, a date left off: it is not 1 January 1970.
      *
      * @param string $tablealias Alias for a table.
      * @param string $fieldname Field name.
      * @return condition_sql
      */
     protected function get_date_sql(string $tablealias, string $fieldname): condition_sql {
-        global $DB;
-
         $fieldvalue = $this->get_field_value();
         $operatorvalue = $this->get_operator_value();
 
@@ -464,7 +500,7 @@ trait fields_trait {
         }
 
         // We have to cast field to int as data is stored in DB as text and we comparing it to integer.
-        $field = $DB->sql_cast_char2int("$tablealias.$fieldname", true);
+        $field = self::cast_date("$tablealias.$fieldname");
         $param = condition_sql::generate_param_alias();
 
         switch ($operatorvalue) {
@@ -484,11 +520,11 @@ trait fields_trait {
                 $params[$param] = 0;
                 break;
             case self::DATE_IS_BEFORE:
-                $where = "$field <= :$param";
+                $where = "($field <= :$param AND $field <> 0)";
                 $params[$param] = (int) $fieldvalue;
                 break;
             case self::DATE_IS_AFTER:
-                $where = "$field >= :$param";
+                $where = "($field >= :$param AND $field <> 0)";
                 $params[$param] = (int) $fieldvalue;
                 break;
             case self::DATE_IN_THE_FUTURE:
@@ -496,7 +532,7 @@ trait fields_trait {
                 $params[$param] = time();
                 break;
             case self::DATE_IN_THE_PAST:
-                $where = "$field <= :$param";
+                $where = "($field <= :$param AND $field <> 0)";
                 $params[$param] = time();
                 break;
             default:

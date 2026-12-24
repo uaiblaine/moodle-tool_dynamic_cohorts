@@ -9,6 +9,21 @@ Entries below cover the fork only; upstream history lives in that repository.
 
 ## [Unreleased]
 
+$plugin->version = 2026100513: the fixes of an audit of 2026-12-23 (DC1-DC16) and the upgrade step
+that repairs what failed rule deletions left behind. Four of them change which users existing rules match, so
+**cohorts change on the first cron run after the upgrade**, and cohort enrolment sync follows them:
+
+- _User enrolment_: users whose enrolment has ended, or has not started, leave the cohorts of "enrolled"
+  rules and join those of "not enrolled" rules (DC12). A rule meant to keep people after their
+  enrolment ends needs another condition, such as course completion.
+- Dates in profile and cohort fields: users, or the members of cohorts, whose date was left off leave the
+  cohorts of "is before" and "in the past" rules, unless the condition includes missing data (DC10).
+- Every rule: the guest account and accounts that never confirmed their email address leave (DC13).
+- _User interests_: a rule naming a tag that no longer exists is marked broken and disabled, and its
+  managers notified; its cohort keeps its members (DC4).
+
+A rule already marked broken by one of the defects below stays broken until it is saved and enabled again.
+
 $plugin->version = 2026100511: registers the broken-rule notification and its task, re-reads the
 web service declarations, and stores every condition class name without a leading backslash.
 Fixes from an external security report of 2026-12-07 (SEC-01..SEC-09), from its review of those
@@ -95,6 +110,40 @@ fixes, and from a full re-sweep of the result.
 
 ### Fixed
 
+- A rule whose users cannot be found keeps its cohort's members, as the README and the alert promise. A
+  condition that threw or a database error read as "matches nobody" and removed every member, and so
+  did a condition that broke between the check and the query. The two reads a run needs are now made, and
+  the conditions checked again, before the first write (DC1).
+- Deleting a course a rule names breaks the rule when core marks the course, not when its row goes at the
+  end: in between core removes its enrolments, roles and completions, and real-time processing or a cron
+  run rewrote the cohort from what was left (DC3).
+- On PostgreSQL a profile or cohort date before 14 December 1901 or after 19 January 2038 no longer makes
+  every rule on that field fail: dates are compared as 64-bit numbers (DC2).
+- A user interests condition breaks when one of its tags is deleted or merged into another; it matched
+  nobody, or everybody when negated. Core's nightly task deletes a non-standard tag nobody carries any
+  more, which breaks the rule as well: the same word typed later is another tag (DC4).
+- Processing, saving, deleting and enabling a rule read the rule and its conditions from the database. A
+  cron worker kept its own copy of the conditions and went on applying the old ones after an edit on
+  another node (DC5), and an event could act on a rule another request had cached during a save (DC9);
+  the caches are also cleared again after a save or a deletion commits.
+- Disabling, editing, moving or deleting a rule stops the run in progress at its next group of writes. It went on
+  to the end, filling a cohort the rule had been moved off (DC6).
+- A processing run lets the database work out who joins and who leaves, instead of loading every matching user
+  and every member: a rule with several hundred thousand users ran out of memory and never completed (DC7).
+- A cohort membership condition reads only the cohorts it names. It read and formatted every cohort of the site
+  each time it was checked, twice per rule for every cohort change (DC8).
+- The date operators "is before" and "in the past" no longer match a date left off, which core stores as
+  0, nor does "is after" with a date before 1970. "Include missing data" takes such dates as missing (DC10).
+- A rule with no conditions cannot be enabled, and an enabled one changes nobody: it removed every member,
+  which is where following the page's advice on a broken rule led (DC11).
+- An event that finds a rule broken no longer records its user as the person who last updated the rule, which
+  put the rule in that user's data export and took it out of the author's (DC14). Rows already
+  changed cannot be repaired.
+- Deleting rules is one transaction: one that failed half way left the cohort claimed by a rule that no longer
+  exists, out of reach of every page. A condition whose description throws no longer stops the deletion.
+  The upgrade releases such cohorts, with their members, and deletes the conditions left behind (DC15).
+- The number of matching users on the rules page is at most five minutes old, also for a disabled rule, where it
+  stayed at the first number shown (DC16). A count that fails no longer marks the rule broken and disables it.
 - A category-level user can add a cohort field condition through the condition modal: it recorded
   no scope before checking it and was always refused.
 - Cohorts managed by another plugin are no longer offered to a category-level user's cohort

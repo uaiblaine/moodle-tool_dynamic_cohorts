@@ -174,7 +174,7 @@ class condition_manager {
     public static function validate_form(\stdClass $formdata, ?rule $rule): void {
         // The scope of the cohort the rule will fill, as process_form() reads it from the saved rule.
         $scope = rule_access::condition_scope(rule_access::context_for_cohort((int) ($formdata->cohortid ?? 0)));
-        $stored = $rule !== null ? $rule->get_condition_records() : [];
+        $stored = $rule !== null ? $rule->read_condition_records() : [];
 
         if (!empty($formdata->isconditionschanged)) {
             self::process_condition_json((string) ($formdata->conditionjson ?? ''), $stored, $scope);
@@ -202,7 +202,7 @@ class condition_manager {
                ones kept are held to that category from now on. A refusal rolls back the writes
                before it: the caller's transaction ({@see rule_manager::process_form()}). */
             if ($scope !== null) {
-                foreach ($rule->get_condition_records() as $condition) {
+                foreach ($rule->read_condition_records() as $condition) {
                     $configdata = self::check_condition_scope($condition, $scope);
                     if ($configdata !== null && $configdata !== $condition->get('configdata')) {
                         $condition->set('configdata', $configdata);
@@ -213,7 +213,7 @@ class condition_manager {
             return;
         }
 
-        $oldconditions = $rule->get_condition_records();
+        $oldconditions = $rule->read_condition_records();
         $submittedconditions = self::process_condition_json($formdata->conditionjson, $oldconditions, $scope);
 
         $toupdate = [];
@@ -464,6 +464,10 @@ class condition_manager {
     /**
      * Trigger condition related event.
      *
+     * The condition's own code only names and describes it here: when it throws (another plugin's class
+     * after an update, say), the event falls back to the stored data, so that the condition and its
+     * rule can still be deleted.
+     *
      * @param string $eventclass Full event class name, e.g. \tool_dynamic_cohorts\event\condition_updated.
      * @param condition $condition Related condition object.
      * @param array $data Event related data; without a context, the context of the condition's rule.
@@ -481,12 +485,15 @@ class condition_manager {
 
         // In case that the class related to that condition is not found,
         // we use data that we know about that condition such as class name and raw config.
-        if (!$instance) {
-            $name = $condition->get('classname');
-            $description = $condition->get('configdata');
-        } else {
-            $name = $instance->get_name();
-            $description = $instance->is_broken() ? $instance->get_broken_description() : $instance->get_config_description();
+        $name = $condition->get('classname');
+        $description = $condition->get('configdata');
+        if ($instance) {
+            try {
+                $name = $instance->get_name();
+                $description = $instance->is_broken() ? $instance->get_broken_description() : $instance->get_config_description();
+            } catch (\Throwable $exception) {
+                $name = $condition->get('classname');
+            }
         }
 
         $data['other']['name'] = $name;
@@ -532,6 +539,8 @@ class condition_manager {
         int $operator = rule_manager::CONDITIONS_OPERATOR_AND,
         ?int $userid = null
     ): condition_sql {
+        global $CFG;
+
         $where = '';
         $join = '';
         $params = [];
@@ -577,6 +586,12 @@ class condition_manager {
         }
 
         $where .= '  AND ( u.deleted = 0) ';
+
+        /* Nor the accounts core's cohort page never offers: the guest user and those that never
+           confirmed their address. Outside the wrapped conditions, so that no operator reaches them. */
+        $guestparam = condition_sql::generate_param_alias();
+        $params += [$guestparam => (int) $CFG->siteguest];
+        $where .= " AND ( u.confirmed = 1 AND u.id <> :{$guestparam}) ";
 
         return new condition_sql($join, $where, $params);
     }

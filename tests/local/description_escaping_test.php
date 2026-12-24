@@ -251,13 +251,19 @@ final class description_escaping_test extends \advanced_testcase {
     public function test_cohort_name_is_formatted_in_the_description(): void {
         $cohort = $this->getDataGenerator()->create_cohort(['name' => 'Staff & co ' . self::MARKUP]);
 
-        $description = $this->condition(self::NS . 'cohort_membership', [
+        $condition = $this->condition(self::NS . 'cohort_membership', [
             'cohort_membership_operator' => cohort_membership::OPERATOR_IS_MEMBER_OF,
             'cohort_membership_value' => [$cohort->id],
-        ])->get_config_description();
+        ]);
+        $description = $condition->get_config_description();
 
         $this->assertStringContainsString('Staff &amp; co', $description);
         $this->assertStringNotContainsString('<img', $description);
+
+        // The options of its form, which core prints raw.
+        $options = (new \ReflectionMethod($condition, 'get_all_cohorts'))->invoke($condition);
+        $this->assertStringContainsString('Staff &amp; co', $options[$cohort->id]);
+        $this->assertStringNotContainsString('<img', $options[$cohort->id]);
     }
 
     /**

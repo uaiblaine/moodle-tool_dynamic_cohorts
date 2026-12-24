@@ -46,6 +46,11 @@ class rule_manager {
     const BULK_PROCESSING_SIZE = 10000;
 
     /**
+     * Membership writes made one by one before the stored rule is read again ({@see self::is_unchanged()}).
+     */
+    const PROCESSING_SIZE = 100;
+
+    /**
      * Conditions logical operator AND.
      */
     const CONDITIONS_OPERATOR_AND = 0;
@@ -242,14 +247,13 @@ class rule_manager {
 
             condition_manager::process_form($rule, $formdata);
 
-            if ($rule->is_broken(true)) {
+            if ($rule->is_broken(true, $rule->read_condition_records())) {
                 $rule->mark_broken(rule::BROKEN_CONDITION);
             } else {
                 $rule->mark_unbroken();
             }
 
             $transaction->allow_commit();
-            return $rule;
         } catch (\Throwable $exception) {
             /* Throwable, not Exception, so a TypeError inside the transaction rolls it back
                too. And no re-throw: rollback() re-throws the ORIGINAL exception itself, so
@@ -258,6 +262,12 @@ class rule_manager {
                exception if it had been. This is core's own shape (competency\api). */
             $transaction->rollback($exception);
         }
+
+        /* Again after the commit: until then another request still reads the old rows, and may have
+           stored them after the purges above. Outside the try, where a failure would roll back a
+           transaction already committed. */
+        rule::purge_caches((int) $rule->get('id'));
+        return $rule;
     }
 
     /**
@@ -292,21 +302,56 @@ class rule_manager {
      * @param rule $rule
      */
     public static function delete_rule(rule $rule): void {
-        $oldruleid = $rule->get('id');
-        $conditions = $rule->get_condition_records();
+        self::delete_rules([$rule]);
+    }
 
-        // Read before anything is deleted: unmanage_cohort() below leaves the cohort in place.
-        $context = $rule->get_context();
+    /**
+     * Delete several rules, all of them or none.
+     *
+     * In one transaction: a deletion cut short after the rule's row would leave its cohort claimed by
+     * a rule that no longer exists, which neither this plugin's pages nor core's can release.
+     *
+     * @param rule[] $rules
+     */
+    public static function delete_rules(array $rules): void {
+        global $DB;
 
-        if ($rule->delete()) {
-            rule_deleted::create(['context' => $context, 'other' => ['ruleid' => $oldruleid]])->trigger();
-            condition_manager::delete_conditions($conditions, $context);
-            cohort_manager::unmanage_cohort($rule->get('cohortid'));
+        $ruleids = [];
+        $transaction = $DB->start_delegated_transaction();
+
+        try {
+            foreach ($rules as $rule) {
+                $oldruleid = $rule->get('id');
+                $ruleids[] = (int) $oldruleid;
+                $conditions = $rule->read_condition_records();
+
+                // Read before anything is deleted: unmanage_cohort() below leaves the cohort in place.
+                $context = $rule->get_context();
+
+                if ($rule->delete()) {
+                    rule_deleted::create(['context' => $context, 'other' => ['ruleid' => $oldruleid]])->trigger();
+                    condition_manager::delete_conditions($conditions, $context);
+                    cohort_manager::unmanage_cohort($rule->get('cohortid'));
+                }
+            }
+
+            $transaction->allow_commit();
+        } catch (\Throwable $exception) {
+            // It throws the exception again ({@see self::save_form()}).
+            $transaction->rollback($exception);
+        }
+
+        // After the commit, for the same reason as in save_form().
+        foreach ($ruleids as $ruleid) {
+            rule::purge_caches($ruleid);
         }
     }
 
     /**
      * Returns a list of all matching users for provided rule.
+     *
+     * An empty list also when the rule cannot be evaluated (it is marked broken then), so it is no
+     * ground for removing anybody: {@see self::process_rule()} reads the changes itself.
      *
      * @param rule $rule A rule to get a list of users.
      * @param int|null $userid Optional user ID if we need to check just one user.
@@ -357,6 +402,10 @@ class rule_manager {
     /**
      * Get count of matching users for a given rule.
      *
+     * The rules page asks this for every rule it shows, so a count that fails is reported and answered
+     * as 0, without keeping that answer and without marking the rule broken: a page view must not
+     * disable a rule because one read failed. Processing decides that ({@see self::process_rule()}).
+     *
      * @param \tool_dynamic_cohorts\rule $rule
      *
      * @return int
@@ -384,9 +433,6 @@ class rule_manager {
             $sqldata = condition_manager::build_sql_data($conditions, $rule->get('operator'));
         } catch (\Throwable $exception) {
             self::trigger_matching_failed_event($rule, $exception->getMessage());
-            $rule->mark_broken(rule::BROKEN_MATCHING_FAILED);
-
-            $matchinguserscache->set($rule->get('id'), 0);
             return 0;
         }
 
@@ -397,9 +443,6 @@ class rule_manager {
             return $result->cnt;
         } catch (\Exception $exception) {
             self::trigger_matching_failed_event($rule, $exception->getMessage());
-            $rule->mark_broken(rule::BROKEN_MATCHING_FAILED);
-
-            $matchinguserscache->set($rule->get('id'), 0);
             return 0;
         }
     }
@@ -423,17 +466,35 @@ class rule_manager {
     /**
      * Process a given rule.
      *
-     * @param rule $rule A rule to process.
+     * A rule that cannot be evaluated writes nothing: it is marked broken, and its cohort keeps its
+     * members. Every reason not to write is therefore settled before the first write.
+     *
+     * @param rule $rule A rule to process; it is brought up to date with its stored row.
      * @param int|null $userid Optional user ID for processing a rule just for a single user.
      */
     public static function process_rule(rule $rule, ?int $userid = null): void {
         global $DB;
 
+        /* The rule and its conditions as stored now, not as the caller or a cache holds them. A purge
+           on another node does not reach the static copies of this process, and a reader that raced a
+           save can store the old rows after the purge, so either cache may hold a rule since edited. */
+        $stored = $DB->get_record(rule::TABLE, ['id' => $rule->get('id')]);
+        if (!$stored) {
+            return;
+        }
+        $rule->from_record($stored);
+
         if (!$rule->is_enabled() || $rule->is_broken()) {
             return;
         }
 
-        if ($rule->is_broken(true)) {
+        // Nothing to evaluate is not "matches nobody": the members stay.
+        $conditions = $rule->read_condition_records();
+        if (empty($conditions)) {
+            return;
+        }
+
+        if ($rule->is_broken(true, $conditions)) {
             $rule->mark_broken(rule::BROKEN_CONDITION);
             return;
         }
@@ -446,34 +507,43 @@ class rule_manager {
             return;
         }
 
-        $users = self::get_matching_users($rule, $userid);
-
-        $cohortmembersparams = ['cohortid' => $cohortid];
-
-        if (!empty($userid)) {
-            $cohortmembersparams['userid'] = $userid;
+        try {
+            [$userstoadd, $userstodelete] = self::read_membership_changes($rule, $conditions, $userid);
+        } catch (\Throwable $exception) {
+            self::trigger_matching_failed_event($rule, $exception->getMessage());
+            $rule->mark_broken(rule::BROKEN_MATCHING_FAILED);
+            return;
         }
 
-        $cohortmembers = $DB->get_records('cohort_members', $cohortmembersparams, '', 'userid');
+        /* Asked again after the reads: a course, tag or cohort a condition names may have gone since the
+           check above, and the matches read meanwhile then say nothing about the users. */
+        if (($userstoadd || $userstodelete) && $rule->is_broken(true, $conditions)) {
+            $rule->mark_broken(rule::BROKEN_CONDITION);
+            return;
+        }
 
-        $userstoadd = array_diff_key($users, $cohortmembers);
-        $userstodelete = array_diff_key($cohortmembers, $users);
+        if (empty($userid)) {
+            // The members the rule leaves the cohort with are its matches: no need to count them in a third query.
+            $members = $DB->count_records('cohort_members', ['cohortid' => $cohortid]);
+            cache::make('tool_dynamic_cohorts', 'matchinguserscount')
+                ->set($rule->get('id'), $members + count($userstoadd) - count($userstodelete));
+        }
 
         if ($rule->is_bulk_processing()) {
             $firebulkevents = (bool) get_config('tool_dynamic_cohorts', 'bulkprocessingevents');
             $timeadded = time();
-            /* $chunk, not $users: the original loop bound its variable to $users, which is
-               the matching-user set this method is still holding. It happened to be
-               harmless only because nothing read $users again below. */
             foreach (array_chunk($userstoadd, self::BULK_PROCESSING_SIZE) as $chunk) {
+                if (!self::is_unchanged($stored)) {
+                    return;
+                }
                 $records = [];
-                foreach ($chunk as $user) {
+                foreach ($chunk as $addeduserid) {
                     // Claimed before the chunk is written; the replay below writes the same rows.
-                    if (!self::claim_membership_write($rule, (int) $user->id)) {
+                    if (!self::claim_membership_write($rule, $addeduserid)) {
                         return;
                     }
                     $record = new \stdClass();
-                    $record->userid = $user->id;
+                    $record->userid = $addeduserid;
                     $record->cohortid = $cohortid;
                     $record->timeadded = $timeadded;
                     $records[] = $record;
@@ -491,7 +561,10 @@ class rule_manager {
                 try {
                     $DB->insert_records('cohort_members', $records);
                 } catch (\dml_exception $exception) {
-                    foreach ($records as $record) {
+                    foreach ($records as $index => $record) {
+                        if ($index > 0 && $index % self::PROCESSING_SIZE === 0 && !self::is_unchanged($stored)) {
+                            return;
+                        }
                         if (!cohort_is_member($cohortid, $record->userid)) {
                             cohort_add_member($cohortid, $record->userid);
                         } else if ($firebulkevents) {
@@ -508,10 +581,12 @@ class rule_manager {
                 }
             }
 
-            foreach (array_chunk($userstodelete, self::BULK_PROCESSING_SIZE) as $chunk) {
-                $userids = array_column($chunk, 'userid');
+            foreach (array_chunk($userstodelete, self::BULK_PROCESSING_SIZE) as $userids) {
+                if (!self::is_unchanged($stored)) {
+                    return;
+                }
                 foreach ($userids as $removeduserid) {
-                    if (!self::claim_membership_write($rule, (int) $removeduserid)) {
+                    if (!self::claim_membership_write($rule, $removeduserid)) {
                         return;
                     }
                 }
@@ -522,25 +597,126 @@ class rule_manager {
 
                 if ($firebulkevents) {
                     foreach ($userids as $removeduserid) {
-                        self::trigger_cohort_member_event(cohort_member_removed::class, $cohort, (int) $removeduserid);
+                        self::trigger_cohort_member_event(cohort_member_removed::class, $cohort, $removeduserid);
                     }
                 }
             }
         } else {
-            foreach ($userstoadd as $user) {
-                if (!self::claim_membership_write($rule, (int) $user->id)) {
+            foreach (array_chunk($userstoadd, self::PROCESSING_SIZE) as $chunk) {
+                if (!self::is_unchanged($stored)) {
                     return;
                 }
-                cohort_add_member($cohortid, $user->id);
+                foreach ($chunk as $addeduserid) {
+                    if (!self::claim_membership_write($rule, $addeduserid)) {
+                        return;
+                    }
+                    cohort_add_member($cohortid, $addeduserid);
+                }
             }
 
-            foreach ($userstodelete as $user) {
-                if (!self::claim_membership_write($rule, (int) $user->userid)) {
+            foreach (array_chunk($userstodelete, self::PROCESSING_SIZE) as $chunk) {
+                if (!self::is_unchanged($stored)) {
                     return;
                 }
-                cohort_remove_member($cohortid, $user->userid);
+                foreach ($chunk as $removeduserid) {
+                    if (!self::claim_membership_write($rule, $removeduserid)) {
+                        return;
+                    }
+                    cohort_remove_member($cohortid, $removeduserid);
+                }
             }
         }
+    }
+
+    /**
+     * Read who a rule adds to its cohort and who it removes, both before anything is written.
+     *
+     * The database works out each difference in one statement, so a cohort in step returns no rows
+     * however large it is, and nobody can join or leave between a list of matches and a list of
+     * members. The matches are a derived table on both sides, evaluated once per statement: as a
+     * NOT IN or a correlated NOT EXISTS, PostgreSQL or MariaDB may evaluate them once per member.
+     *
+     * @param rule $rule The rule.
+     * @param condition[] $conditions Its conditions as stored now.
+     * @param int|null $userid Only this user, or null for everyone.
+     * @return int[][] The ids of the users to add, and of the users to remove.
+     * @throws \Throwable Whatever a condition or the database throws; nothing is written then.
+     */
+    private static function read_membership_changes(rule $rule, array $conditions, ?int $userid): array {
+        $sqldata = condition_manager::build_sql_data($conditions, $rule->get('operator'), $userid);
+        $matching = 'SELECT DISTINCT u.id FROM {user} u' . $sqldata->get_join() . ' WHERE ' . $sqldata->get_where();
+
+        $matches = condition_sql::generate_table_alias();
+        $members = condition_sql::generate_table_alias();
+        $cohortparam = condition_sql::generate_param_alias();
+        $params = $sqldata->get_params() + [$cohortparam => (int) $rule->get('cohortid')];
+
+        $toadd = self::read_ids("SELECT {$matches}.id
+                                   FROM ({$matching}) {$matches}
+                              LEFT JOIN {cohort_members} {$members}
+                                     ON {$members}.userid = {$matches}.id AND {$members}.cohortid = :{$cohortparam}
+                                  WHERE {$members}.id IS NULL", $params);
+
+        $onlyuser = '';
+        if ($userid) {
+            $userparam = condition_sql::generate_param_alias();
+            $onlyuser = "AND {$members}.userid = :{$userparam}";
+            $params[$userparam] = $userid;
+        }
+        $todelete = self::read_ids("SELECT {$members}.userid AS id
+                                      FROM {cohort_members} {$members}
+                                 LEFT JOIN ({$matching}) {$matches} ON {$matches}.id = {$members}.userid
+                                     WHERE {$members}.cohortid = :{$cohortparam} {$onlyuser}
+                                           AND {$matches}.id IS NULL", $params);
+
+        return [$toadd, $todelete];
+    }
+
+    /**
+     * Read a column of ids as integers, which take a fraction of the memory of a list of records.
+     *
+     * @param string $sql SQL returning a column named id.
+     * @param array $params Its parameters.
+     * @return int[]
+     */
+    private static function read_ids(string $sql, array $params): array {
+        global $DB;
+
+        $ids = [];
+        $recordset = $DB->get_recordset_sql($sql, $params);
+        foreach ($recordset as $record) {
+            $ids[] = (int) $record->id;
+        }
+        $recordset->close();
+
+        return $ids;
+    }
+
+    /**
+     * Whether a rule is still stored as it was when its processing began.
+     *
+     * Asked before every chunk of writes: a long run would otherwise go on for a rule since disabled,
+     * edited, deleted or pointed at another cohort, and fill the cohort it was released from. Read
+     * from the table, since a cache may hold the old rule. Processing takes no lock, so a change is
+     * noticed at the next chunk, not at the next write.
+     *
+     * @param \stdClass $stored The {tool_dynamic_cohorts} record read when the processing began.
+     * @return bool
+     */
+    private static function is_unchanged(\stdClass $stored): bool {
+        global $DB;
+
+        $fields = ['enabled', 'broken', 'cohortid', 'timemodified'];
+        $current = $DB->get_record(rule::TABLE, ['id' => $stored->id], implode(', ', $fields));
+        if (!$current) {
+            return false;
+        }
+        foreach ($fields as $field) {
+            if ((int) $current->{$field} !== (int) $stored->{$field}) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

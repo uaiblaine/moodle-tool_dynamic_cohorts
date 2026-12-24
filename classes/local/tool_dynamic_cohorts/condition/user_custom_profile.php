@@ -254,7 +254,7 @@ class user_custom_profile extends user_profile {
             $where = $result->get_where();
 
             if ($this->should_include_missing_data()) {
-                $where .= " OR $ud.data IS NULL";
+                $where .= " OR $ud.data IS NULL" . $this->get_unset_date_sql($datatype, $ud, 'data');
             }
 
             $result = new condition_sql($join, $where, $params);

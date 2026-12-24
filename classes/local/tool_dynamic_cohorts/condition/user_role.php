@@ -354,7 +354,7 @@ class user_role extends condition_base {
         // Missing course.
         if (
             $this->get_contextlevel_value() == CONTEXT_COURSE &&
-            !$DB->get_record('course', ['id' => $this->get_courseid_value()])
+            !self::get_existing_course($this->get_courseid_value())
         ) {
             return get_string('missingcourse', 'tool_dynamic_cohorts');
         }
@@ -501,7 +501,7 @@ class user_role extends condition_base {
             // Check course exists.
             if (
                 $this->get_contextlevel_value() == CONTEXT_COURSE &&
-                !$DB->get_record('course', ['id' => $this->get_courseid_value()])
+                !self::get_existing_course($this->get_courseid_value())
             ) {
                 return true;
             }
