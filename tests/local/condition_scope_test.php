@@ -28,6 +28,7 @@ use tool_dynamic_cohorts\rule_form;
 use tool_dynamic_cohorts\rule_manager;
 use tool_dynamic_cohorts\local\tool_dynamic_cohorts\condition\competency_proficiency;
 use tool_dynamic_cohorts\local\tool_dynamic_cohorts\condition\learning_plan;
+use tool_dynamic_cohorts\local\tool_dynamic_cohorts\condition\user_last_login;
 
 defined('MOODLE_INTERNAL') || die();
 
@@ -1218,6 +1219,9 @@ final class condition_scope_test extends \advanced_testcase {
         global $CFG, $DB;
 
         $ruleid = (int) $this->rule->get('id');
+        // A rule with no conditions cannot be enabled.
+        (new condition(0, (object) ['ruleid' => $ruleid, 'classname' => user_last_login::class, 'sortorder' => 0,
+            'configdata' => json_encode(['operator' => user_last_login::OPERATOR_NEVER])]))->save();
         $b = (int) $this->cohorts['b']->id;
         $CFG->lock_factory = waiting_lock_factory::class;
         $this->setAdminUser();

@@ -29,9 +29,13 @@ $definitions = [
     /* 'simpledata' is a deliberate deviation from its literal contract on these two, which
        hold arrays of core\persistent objects rather than scalars. Dropping it was tried and
        reverted: it makes static acceleration clone on every get, which lands on the hot path
-       of the wildcard observer in db/events.php, and it fixes no live defect — the only
-       mutation of a cached rule is mark_broken(), which writes through to the database in
-       the same call, so the shared reference and the stored row never disagree. Two tests
+       of the wildcard observer in db/events.php, and it fixes no live defect — a cached
+       rule is changed only by mark_broken(), which writes through to the database in the
+       same call, and by process_rule(), which brings it up to date with its stored row.
+       Between processes a copy CAN be old: a purge does not reach another process's static
+       copies, and a reader that raced a save may store what it read before it. So these two
+       only choose what to process or show, and whatever writes reads the tables
+       (rule_manager::process_rule(), rule::read_condition_records()). Two tests
        (rule_manager_test::test_get_rules_with_condition, rule_test::test_condition_records_get_cached)
        assert the identity semantics this flag gives. */
     'rulesconditions' => [
@@ -52,9 +56,11 @@ $definitions = [
             'conditionschanged',
         ],
     ],
+    /* A few minutes old at most: processing refreshes it only for an enabled rule, and a manager reads
+       it to judge a disabled one. No static acceleration, whose copies do not expire. */
     'matchinguserscount' => [
         'mode' => cache_store::MODE_APPLICATION,
         'simpledata' => true,
-        'staticacceleration' => true,
+        'ttl' => 300,
     ],
 ];

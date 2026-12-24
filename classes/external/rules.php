@@ -84,9 +84,7 @@ class rules extends external_api {
             foreach ($ruleids as $ruleid) {
                 $rulestodelete[] = self::require_rule((int) $ruleid)[0];
             }
-            foreach ($rulestodelete as $rule) {
-                rule_manager::delete_rule($rule);
-            }
+            rule_manager::delete_rules($rulestodelete);
         } finally {
             $lock->release();
         }
@@ -163,6 +161,7 @@ class rules extends external_api {
      * @param int $ruleid Rule ID.
      * @return array
      * @throws invalid_parameter_exception When the rule is broken (it is disabled then) or gone.
+     * @throws \moodle_exception When a rule with no conditions would be enabled.
      */
     private static function toggle_locked(int $ruleid): array {
         [$rule, $context] = self::require_rule($ruleid);
@@ -181,6 +180,12 @@ class rules extends external_api {
         }
 
         $newvalue = (int) !$rule->is_enabled();
+
+        // With no conditions there is nothing to evaluate. Disabling such a rule stays possible.
+        if ($newvalue && empty($rule->read_condition_records())) {
+            throw new \moodle_exception('cannotenableemptyrule', 'tool_dynamic_cohorts');
+        }
+
         $rule->set('enabled', $newvalue);
         $rule->save();
         rule_updated::create(['context' => $context, 'other' => ['ruleid' => $rule->get('id')]])->trigger();

@@ -280,8 +280,9 @@ final class user_profile_interests_test extends \advanced_testcase {
      * Tag ids must be integers: "5<img>" is refused and breaks a stored condition, which then matches nobody.
      */
     public function test_tags_must_be_integer_ids(): void {
-        $good = ['tags_operator' => condition_base::TEXT_DOES_NOT_CONTAIN, 'tags' => ['5']];
-        $bad = ['tags_operator' => condition_base::TEXT_DOES_NOT_CONTAIN, 'tags' => ['5<img src=x>']];
+        $id = $this->create_tags()['Cats']->id;
+        $good = ['tags_operator' => condition_base::TEXT_DOES_NOT_CONTAIN, 'tags' => [(string) $id]];
+        $bad = ['tags_operator' => condition_base::TEXT_DOES_NOT_CONTAIN, 'tags' => [$id . '<img src=x>']];
 
         $condition = $this->get_condition();
         $this->assertSame([], $condition->config_form_validate($good));
@@ -299,17 +300,19 @@ final class user_profile_interests_test extends \advanced_testcase {
      */
     public function test_tags_operator_is_required(): void {
         $condition = $this->get_condition();
+        $id = (int) $this->create_tags()['Cats']->id;
 
-        $this->assertArrayHasKey('tags_operator', $condition->config_form_validate(['tags' => [5]]));
-        $this->assertArrayHasKey('tags_operator', $condition->config_form_validate(['tags' => [5], 'tags_operator' => '1<b>']));
-        $this->assertSame([], $condition->config_form_validate(['tags' => [5], 'tags_operator' => condition_base::TEXT_CONTAINS]));
+        $this->assertArrayHasKey('tags_operator', $condition->config_form_validate(['tags' => [$id]]));
+        $this->assertArrayHasKey('tags_operator', $condition->config_form_validate(['tags' => [$id], 'tags_operator' => '1<b>']));
+        $good = ['tags' => [$id], 'tags_operator' => condition_base::TEXT_CONTAINS];
+        $this->assertSame([], $condition->config_form_validate($good));
 
-        $this->assertTrue($this->get_condition(['tags' => [5]])->is_broken());
-        $this->assertFalse($this->get_condition(['tags' => [5], 'tags_operator' => condition_base::TEXT_CONTAINS])->is_broken());
+        $this->assertTrue($this->get_condition(['tags' => [$id]])->is_broken());
+        $this->assertFalse($this->get_condition(['tags' => [$id], 'tags_operator' => condition_base::TEXT_CONTAINS])->is_broken());
 
         // Broken, it matches nobody rather than every user without the tag.
-        $this->assertSame('1=0', $this->get_condition(['tags' => [5]])->get_sql()->get_where());
-        $this->assertNotSame('1=0', $this->get_condition(['tags' => [5], 'tags_operator' => condition_base::TEXT_CONTAINS])
+        $this->assertSame('1=0', $this->get_condition(['tags' => [$id]])->get_sql()->get_where());
+        $this->assertNotSame('1=0', $this->get_condition(['tags' => [$id], 'tags_operator' => condition_base::TEXT_CONTAINS])
             ->get_sql()->get_where());
     }
 
@@ -358,5 +361,61 @@ final class user_profile_interests_test extends \advanced_testcase {
         $description = $this->get_condition(['tags_operator' => condition_base::TEXT_CONTAINS, 'tags' => [999999]])
             ->get_config_description();
         $this->assertStringContainsString(get_string('missingtag', 'tool_dynamic_cohorts', 999999), $description);
+    }
+
+    /**
+     * A tag deleted, or merged into another, breaks the condition: the rule keeps its cohort as it was.
+     */
+    public function test_a_deleted_or_merged_tag_breaks_the_condition(): void {
+        global $DB;
+
+        foreach ([condition_base::TEXT_CONTAINS, condition_base::TEXT_DOES_NOT_CONTAIN] as $operator) {
+            foreach (['delete', 'merge'] as $how) {
+                $tags = $this->create_tags();
+                $cats = $tags['Cats'];
+                $config = ['tags_operator' => $operator, 'tags' => [(string) $cats->id, (string) $tags['Horses']->id]];
+                $member = $this->getDataGenerator()->create_user();
+                $cohort = $this->getDataGenerator()->create_cohort();
+                cohort_add_member($cohort->id, $member->id);
+                $rule = new \tool_dynamic_cohorts\rule(0, (object) ['name' => 'R', 'enabled' => 1, 'cohortid' => $cohort->id]);
+                $rule->save();
+                $record = $this->get_condition($config)->get_record();
+                $record->set('ruleid', $rule->get('id'));
+                $record->set('sortorder', 0);
+                $record->save();
+                $this->assertFalse($this->get_condition($config)->is_broken());
+
+                if ($how === 'delete') {
+                    core_tag_tag::delete_tags([$cats->id]);
+                } else {
+                    core_tag_tag::get($tags['Dogs']->id, '*')->combine_tags([core_tag_tag::get($cats->id, '*')]);
+                }
+
+                $condition = $this->get_condition($config);
+                $this->assertTrue($condition->is_broken());
+                $this->assertSame(
+                    get_string('missingtag', 'tool_dynamic_cohorts', $cats->id),
+                    $condition->get_broken_description()
+                );
+                \tool_dynamic_cohorts\rule_manager::process_rule($rule);
+                $this->assertEquals(
+                    [$member->id],
+                    array_values($DB->get_fieldset('cohort_members', 'userid', ['cohortid' => $cohort->id]))
+                );
+                $this->assertTrue(\tool_dynamic_cohorts\rule::get_record(['id' => $rule->get('id')])->is_broken());
+            }
+        }
+    }
+
+    /**
+     * A tag nobody carries any more is still there, so the condition stays whole.
+     */
+    public function test_an_unused_tag_does_not_break_the_condition(): void {
+        global $DB;
+
+        $cats = $this->create_tags()['Cats'];
+        $DB->delete_records('tag_instance', ['tagid' => $cats->id]);
+        $condition = $this->get_condition(['tags_operator' => condition_base::TEXT_CONTAINS, 'tags' => [$cats->id]]);
+        $this->assertFalse($condition->is_broken());
     }
 }

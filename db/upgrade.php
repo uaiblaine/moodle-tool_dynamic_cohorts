@@ -74,5 +74,21 @@ function xmldb_tool_dynamic_cohorts_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026100511, 'tool', 'dynamic_cohorts');
     }
 
+    if ($oldversion < 2026100513) {
+        /* Release what a rule deletion that failed half way left behind: a cohort claimed by no rule,
+           which no page can release, and the conditions of rules that are gone. The cohort's members
+           stay, whatever the releasemembers setting says. */
+        $DB->set_field_select(
+            'cohort',
+            'component',
+            '',
+            'component = ? AND id NOT IN (SELECT cohortid FROM {tool_dynamic_cohorts})',
+            ['tool_dynamic_cohorts']
+        );
+        $DB->delete_records_select('tool_dynamic_cohorts_c', 'ruleid NOT IN (SELECT id FROM {tool_dynamic_cohorts})');
+
+        upgrade_plugin_savepoint(true, 2026100513, 'tool', 'dynamic_cohorts');
+    }
+
     return true;
 }

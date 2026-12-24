@@ -604,4 +604,42 @@ final class user_enrolment_test extends \advanced_testcase {
         $this->assertTrue($this->get_condition($config(5))->is_broken());
         $this->assertFalse($this->get_condition($config(user_enrolment::OPERATOR_NOT_ENROLLED))->is_broken());
     }
+
+    /**
+     * Only an enrolment running now counts: one that has ended or has not started does not.
+     */
+    public function test_get_sql_data_reads_the_enrolment_dates(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        $now = time();
+        $userids = [];
+        foreach (
+            [
+                'current' => [0, 0],
+                'started now' => [$now, $now + DAYSECS],
+                'ended' => [$now - WEEKSECS, $now - DAYSECS],
+                'future' => [$now + DAYSECS, 0],
+            ] as $name => [$timestart, $timeend]
+        ) {
+            $userids[$name] = (int) $this->getDataGenerator()->create_user()->id;
+            $this->getDataGenerator()->enrol_user($userids[$name], $course->id, 'student', 'manual', $timestart, $timeend);
+        }
+
+        $matching = function (int $operator) use ($DB, $course, $userids): array {
+            $sql = $this->get_condition([
+                'operator' => $operator,
+                'courseid' => $course->id,
+                'enrolmethod' => '',
+                'roleid' => 0,
+            ])->get_sql();
+            $select = "SELECT u.id FROM {user} u {$sql->get_join()} WHERE {$sql->get_where()}";
+            $matched = array_map('intval', $DB->get_fieldset_sql($select, $sql->get_params()));
+            return array_keys(array_intersect($userids, $matched));
+        };
+
+        $this->assertSame(['current', 'started now'], $matching(user_enrolment::OPERATOR_ENROLLED));
+        $this->assertSame(['ended', 'future'], $matching(user_enrolment::OPERATOR_NOT_ENROLLED));
+    }
 }

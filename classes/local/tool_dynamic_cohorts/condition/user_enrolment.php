@@ -258,7 +258,7 @@ class user_enrolment extends condition_base {
         }
 
         // Missing course.
-        if (!$DB->get_record('course', ['id' => $this->get_courseid_value()])) {
+        if (!self::get_existing_course($this->get_courseid_value())) {
             return get_string('missingcourse', 'tool_dynamic_cohorts');
         }
 
@@ -289,6 +289,13 @@ class user_enrolment extends condition_base {
             // Course parameter.
             $courseidparam = condition_sql::generate_param_alias();
             $params[$courseidparam] = $this->get_courseid_value();
+
+            /* Core's test of an active enrolment (get_enrolled_join()) also reads its dates: by default an
+               enrolment that ends keeps its row and its status. The time is not rounded as core rounds
+               it, or an enrolment starting now would not count for the event it raises. */
+            $timestartparam = condition_sql::generate_param_alias();
+            $timeendparam = condition_sql::generate_param_alias();
+            $params[$timestartparam] = $params[$timeendparam] = time();
 
             // In case we are filtering by enrolment method.
             $enrolmethodwhere = '';
@@ -330,6 +337,8 @@ class user_enrolment extends condition_base {
 		                    WHERE {$uetable}.userid = u.id
 		                          AND $enroltable.courseid = :{$courseidparam}
 		                          AND {$uetable}.status = 0
+		                          AND {$uetable}.timestart <= :{$timestartparam}
+		                          AND ({$uetable}.timeend = 0 OR {$uetable}.timeend > :{$timeendparam})
 		                          $enrolmethodwhere
 		                          $rolewhere)";
 
@@ -363,7 +372,7 @@ class user_enrolment extends condition_base {
             }
 
             // Check course exists.
-            if (!$DB->get_record('course', ['id' => $this->get_courseid_value()])) {
+            if (!self::get_existing_course($this->get_courseid_value())) {
                 return true;
             }
 

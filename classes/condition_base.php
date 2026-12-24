@@ -453,6 +453,23 @@ abstract class condition_base {
     }
 
     /**
+     * A course a condition names, or null when it is gone or being deleted.
+     *
+     * Core marks a course ({course}.deletioninprogress) and then removes its completions, roles and
+     * enrolments while the row still exists, over many tasks and events for a large one. From the mark
+     * on, what is left of the course says nothing about its users, so a condition naming it is broken.
+     *
+     * @param int $courseid Course id.
+     * @return \stdClass|null The {course} record.
+     */
+    protected static function get_existing_course(int $courseid): ?\stdClass {
+        global $DB;
+
+        $course = $DB->get_record('course', ['id' => $courseid]);
+        return $course && empty($course->deletioninprogress) ? $course : null;
+    }
+
+    /**
      * Whether core lists a course to the current user: a visible one, or a hidden one to a holder of viewhiddencourses.
      *
      * @param int $visible The course's visible flag.

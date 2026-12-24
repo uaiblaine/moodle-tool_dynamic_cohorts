@@ -111,14 +111,26 @@ final class fail_closed_test extends \advanced_testcase {
     }
 
     /**
-     * The same while counting them.
+     * The same while counting them, but the rule is left as it was: the rules page counts every rule
+     * it shows, and a page view must not disable one because a single read failed.
      */
     public function test_matching_users_count_catches_a_type_error(): void {
         $user = $this->getDataGenerator()->create_user();
         $rule = $this->rule_with(hostile_condition::class, ['throwsql' => 1, 'userids' => [(int) $user->id]]);
 
+        $sink = $this->redirectEvents();
+
         $this->assertSame(0, (int) rule_manager::get_matching_users_count($rule));
-        $this->assertTrue(rule::get_record(['id' => $rule->get('id')])->is_broken());
+        $stored = rule::get_record(['id' => $rule->get('id')]);
+        $this->assertFalse($stored->is_broken());
+        $this->assertTrue($stored->is_enabled());
+        $this->assertCount(1, array_filter($sink->get_events(), fn($event) => $event instanceof matching_failed));
+        // The failure is not kept as an answer.
+        $this->assertFalse(\cache::make('tool_dynamic_cohorts', 'matchinguserscount')->get($rule->get('id')));
+
+        $badsql = $this->rule_with(hostile_condition::class, ['badsql' => 1]);
+        $this->assertSame(0, (int) rule_manager::get_matching_users_count($badsql));
+        $this->assertFalse(rule::get_record(['id' => $badsql->get('id')])->is_broken());
 
         $control = $this->rule_with(hostile_condition::class, ['userids' => [(int) $user->id]]);
         $this->assertSame(1, (int) rule_manager::get_matching_users_count($control));
