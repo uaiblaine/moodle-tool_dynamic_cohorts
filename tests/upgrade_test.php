@@ -53,6 +53,8 @@ final class upgrade_test extends \advanced_testcase {
         $kept->save();
         (new condition(0, (object) ['ruleid' => $rule->get('id') + 1000, 'classname' => 'test', 'sortorder' => 0]))->save();
 
+        // The step's savepoint refuses to record a version the site already has.
+        set_config('version', 2026100512, 'tool_dynamic_cohorts');
         xmldb_tool_dynamic_cohorts_upgrade(2026100512);
 
         $this->assertSame('', $DB->get_field('cohort', 'component', ['id' => $cohorts['orphan']]));
